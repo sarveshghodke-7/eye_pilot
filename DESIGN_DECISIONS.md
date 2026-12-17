@@ -1,0 +1,34 @@
+# EyeControl — Design Decisions (Phase 0 & Phase 1)
+
+## 1. Strict Layered Pipeline & Safety Gate
+Perception (`CameraSource` -> `FaceTracker` -> `FeatureExtractor`), gesture interpretation (`BlinkDetector`, `GestureRecognizer`, `InteractionStateMachine`), and execution policy (`PreviewPolicy`) are separated into independent modules communicating via immutable dataclasses (`TrackingSample`, `IntentEvent`, `AlertEvent`).
+
+- **Trade-off:** Extra boilerplate vs. direct callbacks from OpenCV to OS APIs.
+- **Why:** Deterministic unit testing without a webcam, guaranteed zero OS side-effects in `PREVIEW`/`PAUSED`/`ERROR`, and a single auditable `PreviewPolicy` gate before any future Phase 5 execution adapter can be attached.
+- **Tamper resistance:** `load_settings()` and `InteractionStateMachine` enforce that while `allow_execution_phase` is `False` (the Phase 0/1 invariant), all action flags remain `False` and requests to enter `ENABLED` fail closed to `PREVIEW`.
+
+## 2. Python Version & Dependency Choices
+- **Python 3.10–3.12 (`<3.13`):** MediaPipe (`mediapipe==1.4.0`) ships prebuilt `win_amd64` wheels for Python 3.10–3.12, not Python 3.13. On Python 3.10.0 specifically, `pytest<9.0.0` is required because `pytest 9.2` uses `dataclasses(slots=True, kw_only=True)` with `init=False` fields that hit a Python 3.10.0 stdlib bug.
+- **MediaPipe Tasks `FaceLandmarker` (`RunningMode.VIDEO`):** Chosen over legacy `mp.solutions.face_mesh` because `FaceLandmarker` provides 478 landmarks (including 10 iris landmarks via `FaceLandmarksConnections.FACE_LANDMARKS_LEFT_IRIS` / `FACE_LANDMARKS_RIGHT_IRIS`), 52 ARKit-compatible blendshapes (`eyeBlinkLeft`, `eyeBlinkRight`), and the 4x4 facial transformation matrix in one bundled `.task` model.
+- **PySide6 for UI/Tray/Overlay:** Chosen over Tkinter/PyGame for native Windows DPI scaling awareness, `QSystemTrayIcon`, and non-activating translucent window flags (`WindowTransparentForInput`, `WindowDoesNotAcceptFocus`, `WA_ShowWithoutActivating`).
+
+## 3. Blink Disambiguation Trade-Off
+To prevent a double-blink from firing `BLINK` / `OPEN_CANDIDATE` on the first closure and then `CLOSE_CANDIDATE` on the second closure:
+- `BlinkDetector` uses onset/offset hysteresis (`close_threshold=0.55`, `open_threshold=0.30`, bounded duration `[0.06s, 0.65s]`) rather than counting closed frames.
+- Completing a single blink buffers a pending `SINGLE_BLINK` for `double_blink_window_s` (`0.55s`). If a second complete blink occurs within that window, it resolves unambiguously to `DOUBLE_BLINK`; otherwise `SINGLE_BLINK` emits after the window expires.
+- **Trade-off:** Single-blink confirmation incurs ~550 ms disambiguation latency in exchange for eliminating contradictory single+double firings.
+
+## 4. Phase 1 Gaze Proxy vs. Calibrated Gaze (Phase 2)
+- In Phase 1, `FeatureExtractor` computes a normalized **uncalibrated iris-in-eye ratio** using MediaPipe eye contour and iris landmark bounds, and suppresses gaze updates (`gaze_valid=False`) whenever `max(eyeBlinkLeft, eyeBlinkRight) >= 0.45`.
+- Head pose (`yaw`, `pitch`, `roll`) is extracted separately for diagnostics and is **never** labeled or substituted as eye gaze.
+- **Limitation:** Uncalibrated iris-in-eye ratios depend on camera placement, seating distance, and glasses reflections. Coarse screen zones (`top`, `bottom`, `left`, `right`) and vertical movement deltas work for Phase 1 alerting, but accurate screen coordinates require Phase 2's 9-point calibration and held-out validation.
+
+## 5. Unsupported / Deferred Desktop Targets in Phase 0/1
+Phase 1 does not implement Windows UI Automation (`pywinauto`/UIA) target resolution (planned for Phase 3). A toggle in the Diagnostics window (`Simulate hovered target`) allows testing `OPEN_CANDIDATE` alerts deterministically.
+
+Desktop targets that are known to be inconsistent or unsupported without further Phase 3 capability probing and Phase 5 privilege design include:
+- **Windows 11 Taskbar & System Tray icons:** Custom XAML/Shell surfaces where UIA bounds vary across Windows builds and multi-monitor DPI configurations.
+- **Desktop shortcut icons:** Exposed through Explorer `SysListView32` / shell views with DPI-scaling quirks.
+- **Elevated (Administrator / UAC) windows:** Standard user-session apps cannot inspect or control elevated windows due to Windows UIPI (User Interface Privilege Isolation).
+- **Custom-rendered apps, full-screen games, and canvas-only WebViews:** May expose few or no accessible UIA bounding rectangles; later phases will expose confidence and unsupported status rather than inventing fake geometry or building a separate launcher.
+
