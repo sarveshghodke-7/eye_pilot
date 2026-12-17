@@ -1,0 +1,111 @@
+"""Validated configuration with safe Phase 0/1 defaults."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from eyecontrol.core.events import AppMode, ScrollMode
+
+
+class CameraConfig(BaseModel):
+    """Webcam capture configuration."""
+
+    index: int = Field(default=0, ge=0, description="OpenCV camera index.")
+    width: int = Field(default=640, ge=160, le=3840)
+    height: int = Field(default=480, ge=120, le=2160)
+    fps: int = Field(default=30, ge=5, le=120)
+    stale_frame_timeout_s: float = Field(default=2.0, gt=0.1)
+
+
+class BlinkConfig(BaseModel):
+    """Thresholds and timing windows for blink onset/offset recognition."""
+
+    close_threshold: float = Field(default=0.55, ge=0.1, le=0.99)
+    open_threshold: float = Field(default=0.30, ge=0.01, le=0.9)
+    min_blink_duration_s: float = Field(default=0.06, ge=0.01, le=1.0)
+    max_blink_duration_s: float = Field(default=0.65, ge=0.1, le=2.0)
+    double_blink_window_s: float = Field(default=0.55, ge=0.15, le=1.5)
+    cooldown_s: float = Field(default=0.80, ge=0.1, le=5.0)
+    require_both_eyes: bool = Field(default=True)
+
+
+class GazeZoneConfig(BaseModel):
+    """Thresholds, dwell times, and cooldowns for gaze zones and movement scroll."""
+
+    top_zone_max_y: float = Field(default=0.25, ge=0.05, le=0.45)
+    bottom_zone_min_y: float = Field(default=0.75, ge=0.55, le=0.95)
+    left_zone_max_x: float = Field(default=0.22, ge=0.05, le=0.45)
+    right_zone_min_x: float = Field(default=0.78, ge=0.55, le=0.95)
+    neutral_margin: float = Field(default=0.05, ge=0.0, le=0.2)
+    scroll_dwell_s: float = Field(default=0.45, ge=0.1, le=3.0)
+    nav_dwell_s: float = Field(default=0.60, ge=0.1, le=3.0)
+    scroll_cooldown_s: float = Field(default=0.70, ge=0.1, le=5.0)
+    nav_cooldown_s: float = Field(default=1.20, ge=0.1, le=5.0)
+    movement_delta_threshold: float = Field(default=0.18, ge=0.05, le=0.8)
+    movement_window_s: float = Field(default=0.40, ge=0.1, le=2.0)
+    movement_cooldown_s: float = Field(default=0.75, ge=0.1, le=5.0)
+
+
+class ActionPolicyConfig(BaseModel):
+    """Execution policy flags. Phase 0/1 enforces PREVIEW-only with all real actions disabled."""
+
+    initial_mode: AppMode = Field(default=AppMode.PREVIEW)
+    allow_execution_phase: bool = Field(
+        default=False,
+        description="Must remain False in Phase 0/1; OS action adapters are not enabled.",
+    )
+    move_os_cursor: bool = Field(default=False)
+    allow_click: bool = Field(default=False)
+    allow_scroll: bool = Field(default=False)
+    allow_app_switch: bool = Field(default=False)
+    allow_close_window: bool = Field(default=False)
+
+
+class UIConfig(BaseModel):
+    """Overlay and diagnostics UI configuration."""
+
+    alert_duration_ms: int = Field(default=2200, ge=400, le=10000)
+    high_risk_alert_duration_ms: int = Field(default=3500, ge=500, le=15000)
+    alert_rate_limit_s: float = Field(default=0.35, ge=0.0, le=5.0)
+    emergency_pause_shortcut: str = Field(default="Ctrl+Alt+P")
+
+
+class EyeControlSettings(BaseModel):
+    """Top-level configuration object for EyeControl."""
+
+    camera: CameraConfig = Field(default_factory=CameraConfig)
+    blink: BlinkConfig = Field(default_factory=BlinkConfig)
+    zones: GazeZoneConfig = Field(default_factory=GazeZoneConfig)
+    policy: ActionPolicyConfig = Field(default_factory=ActionPolicyConfig)
+    ui: UIConfig = Field(default_factory=UIConfig)
+    scroll_mode: ScrollMode = Field(default=ScrollMode.ZONE)
+    min_tracking_confidence: float = Field(default=0.55, ge=0.1, le=0.99)
+    model_path: str = Field(default="models/face_landmarker.task")
+    event_log_path: str = Field(default="logs/events.jsonl")
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = Field(default="INFO")
+    save_raw_video: bool = Field(
+        default=False,
+        description="Raw webcam frames must never be saved or transmitted by default.",
+    )
+
+
+def load_settings(path: Path | None = None) -> EyeControlSettings:
+    """Load settings from JSON if provided and present; otherwise return safe defaults."""
+    if path is None or not path.exists():
+        return EyeControlSettings()
+    data = json.loads(path.read_text(encoding="utf-8"))
+    settings = EyeControlSettings.model_validate(data)
+    # Phase 0/1 hard safety invariant: never allow execution flags or raw video saving silently.
+    if not settings.policy.allow_execution_phase:
+        settings.policy.initial_mode = AppMode.PREVIEW
+        settings.policy.move_os_cursor = False
+        settings.policy.allow_click = False
+        settings.policy.allow_scroll = False
+        settings.policy.allow_app_switch = False
+        settings.policy.allow_close_window = False
+    return settings
+

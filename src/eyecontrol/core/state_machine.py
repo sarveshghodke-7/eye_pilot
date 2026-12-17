@@ -1,0 +1,115 @@
+"""Interaction state machine enforcing modes, face-loss safety, and fail-closed rules."""
+
+from __future__ import annotations
+
+from typing import Optional
+
+from eyecontrol.config.settings import EyeControlSettings
+from eyecontrol.core.events import AppMode, IntentEvent, ScrollMode, TrackingSample
+from eyecontrol.gestures.blink_detector import BlinkDetector
+from eyecontrol.gestures.recognizer import GestureRecognizer
+
+
+class InteractionStateMachine:
+    """Central mode and perception-to-intent state machine.
+
+    Ensures:
+    - Phase 0/1 starts in PREVIEW (or transitions STARTING -> PREVIEW).
+    - PAUSED / ERROR / CALIBRATION / STARTING never emit interaction intents.
+    - Face loss or confidence below threshold resets transient gesture state and blocks intents.
+    - Transitioning to ENABLED is rejected in Phase 0/1 unless policy explicitly allows it.
+    """
+
+    def __init__(self, settings: EyeControlSettings | None = None) -> None:
+        self._settings = settings or EyeControlSettings()
+        self._mode: AppMode = AppMode.PREVIEW
+        if not self._settings.policy.allow_execution_phase:
+            self._mode = AppMode.PREVIEW
+        else:
+            self._mode = self._settings.policy.initial_mode
+
+        self._blink_detector = BlinkDetector(self._settings.blink)
+        self._recognizer = GestureRecognizer(
+            zone_config=self._settings.zones,
+            scroll_mode=self._settings.scroll_mode,
+            min_confidence=self._settings.min_tracking_confidence,
+        )
+        self._last_error: Optional[str] = None
+
+    @property
+    def mode(self) -> AppMode:
+        return self._mode
+
+    @property
+    def last_error(self) -> Optional[str]:
+        return self._last_error
+
+    @property
+    def scroll_mode(self) -> ScrollMode:
+        return self._recognizer.scroll_mode
+
+    def set_scroll_mode(self, mode: ScrollMode) -> None:
+        self._recognizer.scroll_mode = mode
+
+    def pause(self) -> None:
+        """Immediately enter PAUSED mode and clear transient gesture state."""
+        if self._mode != AppMode.ERROR:
+            self._mode = AppMode.PAUSED
+        self._blink_detector.reset()
+        self._recognizer.reset()
+
+    def resume(self) -> None:
+        """Resume from PAUSED into PREVIEW (Phase 0/1 safe mode)."""
+        if self._mode == AppMode.PAUSED:
+            self._mode = AppMode.PREVIEW
+            self._blink_detector.reset()
+            self._recognizer.reset()
+
+    def set_error(self, message: str) -> None:
+        """Fail closed into ERROR mode and clear transient state."""
+        self._last_error = message
+        self._mode = AppMode.ERROR
+        self._blink_detector.reset()
+        self._recognizer.reset()
+
+    def clear_error(self) -> None:
+        """Recover from ERROR into PREVIEW."""
+        self._last_error = None
+        self._mode = AppMode.PREVIEW
+        self._blink_detector.reset()
+        self._recognizer.reset()
+
+    def request_mode(self, target_mode: AppMode, explicit_user_confirm: bool = False) -> AppMode:
+        """Attempt a mode transition; fail closed if policy forbids ENABLED."""
+        if target_mode == AppMode.ENABLED:
+            if not self._settings.policy.allow_execution_phase or not explicit_user_confirm:
+                # Phase 0/1: execution phase is disabled; stay in PREVIEW.
+                self._mode = AppMode.PREVIEW
+                return self._mode
+        if target_mode in (AppMode.PAUSED, AppMode.CALIBRATION, AppMode.STARTING):
+            self._blink_detector.reset()
+            self._recognizer.reset()
+        self._mode = target_mode
+        return self._mode
+
+    def process_sample(self, sample: TrackingSample) -> list[IntentEvent]:
+        """Process one tracking sample through blink and gaze recognizers."""
+        if self._mode in (AppMode.STARTING, AppMode.CALIBRATION, AppMode.PAUSED, AppMode.ERROR):
+            self._blink_detector.reset()
+            self._recognizer.reset()
+            return []
+
+        tracking_ok = sample.face_detected and sample.confidence >= self._settings.min_tracking_confidence
+        if not tracking_ok:
+            self._blink_detector.reset()
+            self._recognizer.reset()
+            return []
+
+        blink_event = self._blink_detector.update(
+            timestamp=sample.timestamp,
+            eye_blink_left=sample.eye_blink_left,
+            eye_blink_right=sample.eye_blink_right,
+            tracking_ok=tracking_ok,
+        )
+        return self._recognizer.process(sample, blink_event=blink_event)
+

@@ -1,0 +1,102 @@
+"""Typed events, modes, and tracking contracts for EyeControl."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Optional
+
+
+class AppMode(str, Enum):
+    """Operating modes of the EyeControl interaction state machine."""
+
+    STARTING = "STARTING"
+    CALIBRATION = "CALIBRATION"
+    PREVIEW = "PREVIEW"
+    ENABLED = "ENABLED"
+    PAUSED = "PAUSED"
+    ERROR = "ERROR"
+
+
+class ScrollMode(str, Enum):
+    """Selectable gaze scroll-prediction modes."""
+
+    ZONE = "zone"
+    MOVEMENT = "movement"
+
+
+class BlinkPattern(str, Enum):
+    """Recognized deliberate blink patterns."""
+
+    SINGLE_BLINK = "BLINK"
+    DOUBLE_BLINK = "DOUBLE_BLINK"
+
+
+class GazeZone(str, Enum):
+    """Coarse screen zones for Phase 1 directional and scroll predictions."""
+
+    CENTER = "center"
+    TOP = "top"
+    BOTTOM = "bottom"
+    LEFT = "left"
+    RIGHT = "right"
+
+
+@dataclass(frozen=True)
+class BlinkEvent:
+    """Event emitted by the blink state machine after onset/offset resolution."""
+
+    pattern: BlinkPattern
+    timestamp: float
+    confidence: float
+    duration_ms: float
+    reason: str = ""
+
+
+@dataclass(frozen=True)
+class TrackingSample:
+    """Normalized perception output from a single camera frame (no raw image data)."""
+
+    timestamp: float
+    face_detected: bool
+    confidence: float
+    eye_blink_left: float
+    eye_blink_right: float
+    gaze_x: float  # Normalized [0.0, 1.0] horizontal estimate (left=0, right=1)
+    gaze_y: float  # Normalized [0.0, 1.0] vertical estimate (top=0, bottom=1)
+    gaze_valid: bool = True
+    head_yaw_deg: float = 0.0
+    head_pitch_deg: float = 0.0
+    head_roll_deg: float = 0.0
+    active_window_title: str = ""
+    has_eligible_target: bool = False
+    target_id: str = ""
+    target_label: str = ""
+
+
+@dataclass(frozen=True)
+class IntentEvent:
+    """Hypothesis emitted by gesture recognizers; never directly executes OS actions."""
+
+    name: str
+    confidence: float
+    timestamp: float
+    source: str
+    reason: str = ""
+    target_id: str = ""
+    target_label: str = ""
+
+
+@dataclass(frozen=True)
+class AlertEvent:
+    """User-visible preview notification produced by PreviewPolicy."""
+
+    action_label: str
+    intent_name: str
+    confidence: float
+    timestamp: float
+    reason: str
+    target_label: str = ""
+    high_risk: bool = False
+    executed: bool = field(default=False)
+
