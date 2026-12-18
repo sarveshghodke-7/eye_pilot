@@ -1,0 +1,128 @@
+"""One Euro coordinate filter with dead zone, outlier spike damping, and face-loss hold."""
+
+from __future__ import annotations
+
+import math
+from typing import Optional
+
+from eyecontrol.config.settings import FilterConfig
+
+
+def _smoothing_alpha(dt: float, cutoff: float) -> float:
+    tau = 1.0 / (2.0 * math.pi * max(1e-4, cutoff))
+    return 1.0 / (1.0 + tau / max(1e-4, dt))
+
+
+class OneEuroFilter1D:
+    """1D adaptive One Euro low-pass filter."""
+
+    def __init__(
+        self,
+        min_cutoff: float = 1.2,
+        beta: float = 0.08,
+        d_cutoff: float = 1.0,
+    ) -> None:
+        self._min_cutoff = min_cutoff
+        self._beta = beta
+        self._d_cutoff = d_cutoff
+        self._x_prev: Optional[float] = None
+        self._dx_prev: float = 0.0
+        self._t_prev: Optional[float] = None
+
+    def reset(self) -> None:
+        self._x_prev = None
+        self._dx_prev = 0.0
+        self._t_prev = None
+
+    def update(self, timestamp: float, value: float) -> float:
+        if self._x_prev is None or self._t_prev is None:
+            self._x_prev = value
+            self._dx_prev = 0.0
+            self._t_prev = timestamp
+            return value
+
+        dt = timestamp - self._t_prev
+        if dt <= 1e-5:
+            return self._x_prev
+
+        dx = (value - self._x_prev) / dt
+        alpha_d = _smoothing_alpha(dt, self._d_cutoff)
+        dx_hat = alpha_d * dx + (1.0 - alpha_d) * self._dx_prev
+
+        cutoff = self._min_cutoff + self._beta * abs(dx_hat)
+        alpha = _smoothing_alpha(dt, cutoff)
+        x_hat = alpha * value + (1.0 - alpha) * self._x_prev
+
+        self._x_prev = x_hat
+        self._dx_prev = dx_hat
+        self._t_prev = timestamp
+        return x_hat
+
+
+class CoordinateFilter:
+    """2D gaze coordinate smoother with dead zone, outlier suppression, and face-loss hold."""
+
+    def __init__(self, config: FilterConfig | None = None) -> None:
+        self._cfg = config or FilterConfig()
+        self._fx = OneEuroFilter1D(self._cfg.min_cutoff, self._cfg.beta, self._cfg.d_cutoff)
+        self._fy = OneEuroFilter1D(self._cfg.min_cutoff, self._cfg.beta, self._cfg.d_cutoff)
+        self._last_output: Optional[tuple[float, float]] = None
+        self._last_valid_ts: Optional[float] = None
+        self._pending_jump_count: int = 0
+
+    @property
+    def last_output(self) -> Optional[tuple[float, float]]:
+        return self._last_output
+
+    def reset(self) -> None:
+        """Clear filter history so future tracking resumes cleanly without drift."""
+        self._fx.reset()
+        self._fy.reset()
+        self._last_output = None
+        self._last_valid_ts = None
+        self._pending_jump_count = 0
+
+    def update(
+        self,
+        timestamp: float,
+        x: float,
+        y: float,
+        valid: bool = True,
+    ) -> Optional[tuple[float, float]]:
+        """Filter one normalized coordinate or hold/suppress on invalid/face-loss frames."""
+        if not valid or not (math.isfinite(x) and math.isfinite(y)):
+            if (
+                self._last_output is not None
+                and self._last_valid_ts is not None
+                and (timestamp - self._last_valid_ts) <= self._cfg.face_loss_hold_s
+            ):
+                return self._last_output
+            self.reset()
+            return None
+
+        cx = max(0.0, min(1.0, x))
+        cy = max(0.0, min(1.0, y))
+        self._last_valid_ts = timestamp
+
+        if not self._cfg.enabled:
+            self._last_output = (cx, cy)
+            return self._last_output
+
+        if self._last_output is not None:
+            dist = math.hypot(cx - self._last_output[0], cy - self._last_output[1])
+            # Reject single-frame outlier spikes; allow real saccades confirmed on >=2 consecutive frames.
+            if dist > self._cfg.max_jump_norm and self._pending_jump_count == 0:
+                self._pending_jump_count = 1
+                return self._last_output
+            self._pending_jump_count = 0
+
+        fx = max(0.0, min(1.0, self._fx.update(timestamp, cx)))
+        fy = max(0.0, min(1.0, self._fy.update(timestamp, cy)))
+
+        if self._last_output is not None:
+            step = math.hypot(fx - self._last_output[0], fy - self._last_output[1])
+            if step < self._cfg.dead_zone_norm:
+                return self._last_output
+
+        self._last_output = (fx, fy)
+        return self._last_output
