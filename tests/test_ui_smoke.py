@@ -5,8 +5,13 @@ import os
 import pytest
 from PySide6.QtWidgets import QApplication
 
-from eyecontrol.config.settings import CalibrationConfig
-from eyecontrol.core.events import AlertEvent, AppMode, GazeZone, ScrollMode, TrackingSample
+from pathlib import Path
+
+from eyecontrol.app import EyeControlAppController
+from eyecontrol.config.settings import CalibrationConfig, EyeControlSettings
+from eyecontrol.core.events import AlertEvent, AppMode, CalibrationSample, GazeZone, ScrollMode, TrackingSample
+from eyecontrol.gaze.calibration import generate_nine_point_targets
+from eyecontrol.gaze.estimator import GazeEstimator
 from eyecontrol.ui.calibration import CalibrationWindow
 from eyecontrol.ui.diagnostics import DiagnosticsWindow
 from eyecontrol.ui.overlay import AlertOverlay, GazeCursorOverlay, StatusIndicatorPill
@@ -106,5 +111,80 @@ def test_gaze_cursor_overlay_and_calibration_window_smoke(qapp: QApplication) ->
     )
     assert len(cal_win.collector.targets) == 9
     cal_win.close()
+
+
+def test_app_controller_applies_calibration_and_suppresses_low_conf_pointer(
+    qapp: QApplication,
+    tmp_path: Path,
+) -> None:
+    settings = EyeControlSettings(
+        calibration_path=str(tmp_path / "cal.json"),
+        event_log_path=str(tmp_path / "events.jsonl"),
+        min_tracking_confidence=0.6,
+    )
+    controller = EyeControlAppController(qapp, settings, show_video=False)
+
+    targets = generate_nine_point_targets(margin_norm=0.10)
+    cal_samples: list[CalibrationSample] = []
+    for t in targets:
+        for i in range(8):
+            ix = 0.25 + 0.50 * t.norm_x
+            iy = 0.25 + 0.50 * t.norm_y
+            cal_samples.append(
+                CalibrationSample(
+                    target_index=t.index,
+                    target_x=t.norm_x,
+                    target_y=t.norm_y,
+                    features=(ix, iy, ix, iy, ix, iy, 0.35, 0.35, 0.0, 0.0, 0.0, 0.3),
+                    timestamp=float(i),
+                    confidence=0.9,
+                )
+            )
+
+    est, report = GazeEstimator.fit_and_evaluate(cal_samples, targets, 1536, 864)
+    assert est is not None and report.quality_passed
+    controller._on_calibration_completed(est, report)
+    assert (tmp_path / "cal.json").exists()
+
+    # High-confidence frame updates calibrated gaze and renders preview cursor overlay
+    hi = TrackingSample(
+        timestamp=10.0,
+        face_detected=True,
+        confidence=0.9,
+        eye_blink_left=0.05,
+        eye_blink_right=0.05,
+        gaze_x=0.5,
+        gaze_y=0.5,
+        gaze_valid=True,
+        feature_vector=(0.65, 0.65, 0.65, 0.65, 0.65, 0.65, 0.35, 0.35, 0.0, 0.0, 0.0, 0.3),
+    )
+    out = controller._apply_gaze_estimation_and_filter(hi)
+    assert out.gaze_calibrated is True
+    assert 0.7 <= out.gaze_x <= 0.9
+    assert controller._gaze_cursor.isVisible()
+
+    # Low-confidence frame suppresses cursor overlay
+    lo = TrackingSample(
+        timestamp=11.0,
+        face_detected=True,
+        confidence=0.25,
+        eye_blink_left=0.05,
+        eye_blink_right=0.05,
+        gaze_x=0.5,
+        gaze_y=0.5,
+        gaze_valid=True,
+        feature_vector=hi.feature_vector,
+    )
+    controller._apply_gaze_estimation_and_filter(lo)
+    assert not controller._gaze_cursor.isVisible()
+
+    controller.delete_calibration()
+    assert not (tmp_path / "cal.json").exists()
+    controller._overlay.close()
+    controller._gaze_cursor.close()
+    controller._calibration_window.close()
+    controller._pill.close()
+    controller._diagnostics.close()
+
 
 

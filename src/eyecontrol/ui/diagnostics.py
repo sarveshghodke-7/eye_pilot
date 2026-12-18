@@ -23,11 +23,18 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from eyecontrol.core.events import AlertEvent, AppMode, GazeZone, ScrollMode, TrackingSample
+from eyecontrol.core.events import (
+    AlertEvent,
+    AppMode,
+    CalibrationReport,
+    GazeZone,
+    ScrollMode,
+    TrackingSample,
+)
 
 
 class DiagnosticsWindow(QMainWindow):
-    """Local diagnostics panel for Phase 0/1 verification and live signal inspection."""
+    """Local diagnostics panel for Phase 0/1/2 verification and live signal inspection."""
 
     def __init__(
         self,
@@ -38,15 +45,22 @@ class DiagnosticsWindow(QMainWindow):
         on_simulate_target_changed: Callable[[bool], None],
         on_exit: Callable[[], None],
         show_video: bool = True,
+        initial_pointer_preview: bool = True,
+        on_start_calibration: Optional[Callable[[], None]] = None,
+        on_delete_calibration: Optional[Callable[[], None]] = None,
+        on_pointer_preview_changed: Optional[Callable[[bool], None]] = None,
     ) -> None:
         super().__init__()
         self._on_toggle_pause = on_toggle_pause
         self._on_scroll_mode_changed = on_scroll_mode_changed
         self._on_simulate_target_changed = on_simulate_target_changed
         self._on_exit = on_exit
+        self._on_start_calibration = on_start_calibration
+        self._on_delete_calibration = on_delete_calibration
+        self._on_pointer_preview_changed = on_pointer_preview_changed
 
-        self.setWindowTitle("EyeControl — Phase 1 Diagnostics (PREVIEW ONLY)")
-        self.resize(860, 620)
+        self.setWindowTitle("EyeControl — Diagnostics (PREVIEW ONLY)")
+        self.resize(900, 660)
 
         root = QWidget()
         self.setCentralWidget(root)
@@ -81,7 +95,29 @@ class DiagnosticsWindow(QMainWindow):
         self._sim_target_cb = QCheckBox("Simulate hovered target (Open Candidate test)")
         self._sim_target_cb.toggled.connect(self._on_simulate_target_changed)
         controls_row.addWidget(self._sim_target_cb)
+
+        self._pointer_preview_cb = QCheckBox("Show gaze cursor overlay")
+        self._pointer_preview_cb.setChecked(initial_pointer_preview)
+        if self._on_pointer_preview_changed is not None:
+            self._pointer_preview_cb.toggled.connect(self._on_pointer_preview_changed)
+        controls_row.addWidget(self._pointer_preview_cb)
         left_col.addLayout(controls_row)
+
+        cal_row = QHBoxLayout()
+        self._calibrate_btn = QPushButton("Run 9-Point Calibration")
+        if self._on_start_calibration is not None:
+            self._calibrate_btn.clicked.connect(self._on_start_calibration)
+        else:
+            self._calibrate_btn.setEnabled(False)
+        cal_row.addWidget(self._calibrate_btn)
+
+        self._delete_cal_btn = QPushButton("Delete Calibration")
+        if self._on_delete_calibration is not None:
+            self._delete_cal_btn.clicked.connect(self._on_delete_calibration)
+        else:
+            self._delete_cal_btn.setEnabled(False)
+        cal_row.addWidget(self._delete_cal_btn)
+        left_col.addLayout(cal_row)
 
         btn_row = QHBoxLayout()
         self._pause_btn = QPushButton(f"Pause ({emergency_shortcut})")
@@ -105,7 +141,9 @@ class DiagnosticsWindow(QMainWindow):
         self._mode_label = QLabel(AppMode.PREVIEW.value)
         self._mode_label.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
         self._tracking_label = QLabel("Initializing...")
-        self._gaze_label = QLabel("x=0.50, y=0.50 (center)")
+        self._gaze_label = QLabel("x=0.50, y=0.50 (uncalibrated)")
+        self._calibration_label = QLabel("Uncalibrated (using raw iris proxy)")
+        self._calibration_label.setWordWrap(True)
         self._head_label = QLabel("yaw=0.0°, pitch=0.0°, roll=0.0°")
 
         self._left_blink_bar = QProgressBar()
@@ -124,7 +162,8 @@ class DiagnosticsWindow(QMainWindow):
         form.addRow("Face Tracking:", self._tracking_label)
         form.addRow("Blink Left:", self._left_blink_bar)
         form.addRow("Blink Right:", self._right_blink_bar)
-        form.addRow("Uncalibrated Iris:", self._gaze_label)
+        form.addRow("Gaze Estimate:", self._gaze_label)
+        form.addRow("Calibration:", self._calibration_label)
         form.addRow("Head Pose:", self._head_label)
         form.addRow("Scroll Mode:", self._scroll_combo)
         right_col.addWidget(status_group)
@@ -181,9 +220,21 @@ class DiagnosticsWindow(QMainWindow):
         self._right_blink_bar.setFormat(f"{sample.eye_blink_right:.2f}")
 
         gaze_state = zone.value if sample.gaze_valid else "suppressed"
-        self._gaze_label.setText(f"x={sample.gaze_x:.2f}, y={sample.gaze_y:.2f} ({gaze_state})")
+        kind = "calibrated" if sample.gaze_calibrated else "uncalibrated"
+        self._gaze_label.setText(f"x={sample.gaze_x:.2f}, y={sample.gaze_y:.2f} ({gaze_state}, {kind})")
         self._head_label.setText(
             f"yaw={sample.head_yaw_deg:+.1f}°, pitch={sample.head_pitch_deg:+.1f}°, roll={sample.head_roll_deg:+.1f}°"
+        )
+
+    def update_calibration_report(self, report: Optional[CalibrationReport]) -> None:
+        """Display the current held-out calibration quality summary."""
+        if report is None:
+            self._calibration_label.setText("Uncalibrated (using raw iris proxy)")
+            return
+        status = "PASS" if report.quality_passed else "REJECTED"
+        self._calibration_label.setText(
+            f"{status} ({report.model_name}) • mean {report.mean_error_px:.0f} px "
+            f"({report.mean_error_norm:.3f}), median {report.median_error_px:.0f} px"
         )
 
     def update_video_frame(self, frame_bgr: Optional[np.ndarray]) -> None:

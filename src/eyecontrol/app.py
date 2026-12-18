@@ -14,12 +14,16 @@ from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
 from eyecontrol.actions.preview import PreviewPolicy
 from eyecontrol.camera.source import CameraError, CameraSource
 from eyecontrol.config.settings import EyeControlSettings, load_settings
-from eyecontrol.core.events import AppMode, ScrollMode, TrackingSample
+from eyecontrol.core.events import AppMode, CalibrationReport, ScrollMode, TrackingSample
 from eyecontrol.core.state_machine import InteractionStateMachine
 from eyecontrol.diagnostics_cli import print_diagnostics
+from eyecontrol.gaze.calibration import CalibrationStore
+from eyecontrol.gaze.estimator import GazeEstimator
+from eyecontrol.gaze.filtering import CoordinateFilter
 from eyecontrol.logging.event_log import EventLogger, configure_python_logging
+from eyecontrol.ui.calibration import CalibrationWindow
 from eyecontrol.ui.diagnostics import DiagnosticsWindow
-from eyecontrol.ui.overlay import AlertOverlay, StatusIndicatorPill
+from eyecontrol.ui.overlay import AlertOverlay, GazeCursorOverlay, StatusIndicatorPill
 from eyecontrol.ui.tray import EyeControlTray
 from eyecontrol.vision.face_tracker import (
     FaceTracker,
@@ -106,9 +110,21 @@ class EyeControlAppController:
         self._logger = EventLogger(settings.event_log_path)
         self._simulate_target = False
         self._camera_active = True
+        self._pointer_preview_enabled = settings.ui.show_gaze_cursor_overlay
+
+        self._cal_store = CalibrationStore(settings.calibration_path)
+        self._estimator: Optional[GazeEstimator] = None
+        self._coord_filter = CoordinateFilter(settings.filtering)
 
         self._overlay = AlertOverlay(settings.ui)
+        self._gaze_cursor = GazeCursorOverlay(radius_px=settings.ui.gaze_cursor_radius_px)
         self._pill = StatusIndicatorPill()
+        self._calibration_window = CalibrationWindow(
+            config=settings.calibration,
+            min_confidence=settings.min_tracking_confidence,
+            on_completed=self._on_calibration_completed,
+            on_cancelled=self._on_calibration_cancelled,
+        )
         self._diagnostics = DiagnosticsWindow(
             initial_scroll_mode=settings.scroll_mode,
             emergency_shortcut=settings.ui.emergency_pause_shortcut,
@@ -117,6 +133,10 @@ class EyeControlAppController:
             on_simulate_target_changed=self.set_simulate_target,
             on_exit=self.shutdown,
             show_video=show_video,
+            initial_pointer_preview=self._pointer_preview_enabled,
+            on_start_calibration=self.start_calibration,
+            on_delete_calibration=self.delete_calibration,
+            on_pointer_preview_changed=self.set_pointer_preview,
         )
         self._tray = EyeControlTray(
             parent=self._diagnostics,
@@ -125,11 +145,33 @@ class EyeControlAppController:
             on_scroll_mode_changed=self.set_scroll_mode,
             on_exit=self.shutdown,
             initial_scroll_mode=settings.scroll_mode,
+            on_start_calibration=self.start_calibration,
+            on_delete_calibration=self.delete_calibration,
         )
+
+        self._load_persisted_calibration()
 
         self._worker = VisionWorker(settings)
         self._worker.sample_ready.connect(self._on_sample)
         self._worker.fatal_error.connect(self._on_fatal_error)
+
+    def _load_persisted_calibration(self) -> None:
+        persisted = self._cal_store.load()
+        if persisted is not None and persisted.report.quality_passed:
+            try:
+                self._estimator = GazeEstimator.from_payload(
+                    persisted.model_payload, report=persisted.report
+                )
+                self._diagnostics.update_calibration_report(persisted.report)
+                self._logger.log_status(
+                    "calibration_loaded",
+                    self._state_machine.mode,
+                    f"{persisted.report.model_name} mean={persisted.report.mean_error_px:.1f}px",
+                )
+                return
+            except Exception:
+                self._estimator = None
+        self._diagnostics.update_calibration_report(None)
 
     def start(self) -> None:
         self._logger.log_status("startup", self._state_machine.mode, "Phase 1 preview started")
@@ -147,6 +189,54 @@ class EyeControlAppController:
     def set_simulate_target(self, enabled: bool) -> None:
         self._simulate_target = enabled
 
+    def set_pointer_preview(self, enabled: bool) -> None:
+        self._pointer_preview_enabled = enabled
+        if not enabled:
+            self._gaze_cursor.hide()
+
+    def start_calibration(self) -> None:
+        if self._state_machine.mode == AppMode.ERROR:
+            return
+        if self._state_machine.mode == AppMode.PAUSED:
+            self._worker.set_paused(False)
+        self._state_machine.request_mode(AppMode.CALIBRATION)
+        self._coord_filter.reset()
+        self._gaze_cursor.hide()
+        self._tray.update_state(self._state_machine.mode, self._state_machine.scroll_mode)
+        self._logger.log_status("calibration_started", AppMode.CALIBRATION, "9-point calibration")
+        self._calibration_window.start_session()
+
+    def _on_calibration_completed(self, estimator: GazeEstimator, report: CalibrationReport) -> None:
+        self._estimator = estimator
+        self._coord_filter.reset()
+        self._cal_store.save(estimator.to_payload(), report)
+        self._diagnostics.update_calibration_report(report)
+        self._state_machine.request_mode(AppMode.PREVIEW)
+        self._tray.update_state(self._state_machine.mode, self._state_machine.scroll_mode)
+        self._logger.log_status(
+            "calibration_completed",
+            self._state_machine.mode,
+            f"{report.model_name} mean={report.mean_error_px:.1f}px median={report.median_error_px:.1f}px",
+        )
+
+    def _on_calibration_cancelled(self) -> None:
+        self._coord_filter.reset()
+        self._state_machine.request_mode(AppMode.PREVIEW)
+        self._tray.update_state(self._state_machine.mode, self._state_machine.scroll_mode)
+        self._logger.log_status("calibration_cancelled", self._state_machine.mode, "Cancelled by user")
+
+    def delete_calibration(self) -> None:
+        deleted = self._cal_store.delete()
+        self._estimator = None
+        self._coord_filter.reset()
+        self._gaze_cursor.hide()
+        self._diagnostics.update_calibration_report(None)
+        self._logger.log_status(
+            "calibration_deleted",
+            self._state_machine.mode,
+            "Deleted local calibration" if deleted else "No saved calibration present",
+        )
+
     def set_scroll_mode(self, mode: ScrollMode) -> None:
         self._state_machine.set_scroll_mode(mode)
         self._tray.update_state(self._state_machine.mode, mode)
@@ -160,6 +250,8 @@ class EyeControlAppController:
         elif self._state_machine.mode != AppMode.ERROR:
             self._state_machine.pause()
             self._worker.set_paused(True)
+            self._coord_filter.reset()
+            self._gaze_cursor.hide()
             self._logger.log_status("paused", self._state_machine.mode, "User paused preview")
 
         self._tray.update_state(self._state_machine.mode, self._state_machine.scroll_mode)
@@ -177,6 +269,22 @@ class EyeControlAppController:
             return
 
         sample = sample_obj
+
+        if self._state_machine.mode == AppMode.CALIBRATION:
+            self._gaze_cursor.hide()
+            self._calibration_window.process_sample(sample)
+            self._pill.update_status(self._state_machine.mode, self._camera_active, sample.face_detected)
+            self._diagnostics.update_state(
+                self._state_machine.mode,
+                self._state_machine.scroll_mode,
+                sample,
+                self._state_machine._recognizer.current_zone,
+                self._state_machine.last_error,
+            )
+            return
+
+        sample = self._apply_gaze_estimation_and_filter(sample)
+
         if self._simulate_target and sample.face_detected:
             sample = TrackingSample(
                 timestamp=sample.timestamp,
@@ -187,6 +295,8 @@ class EyeControlAppController:
                 gaze_x=sample.gaze_x,
                 gaze_y=sample.gaze_y,
                 gaze_valid=sample.gaze_valid,
+                gaze_calibrated=sample.gaze_calibrated,
+                feature_vector=sample.feature_vector,
                 head_yaw_deg=sample.head_yaw_deg,
                 head_pitch_deg=sample.head_pitch_deg,
                 head_roll_deg=sample.head_roll_deg,
@@ -219,8 +329,70 @@ class EyeControlAppController:
         if isinstance(frame_obj, np.ndarray):
             self._diagnostics.update_video_frame(frame_obj)
 
+    def _apply_gaze_estimation_and_filter(self, sample: TrackingSample) -> TrackingSample:
+        """Apply fitted GazeEstimator + CoordinateFilter and update preview cursor overlay."""
+        tracking_ok = (
+            sample.face_detected
+            and sample.gaze_valid
+            and sample.confidence >= self._settings.min_tracking_confidence
+        )
+        raw_x, raw_y = sample.gaze_x, sample.gaze_y
+        conf = sample.confidence
+        calibrated = False
+
+        if tracking_ok and self._estimator is not None and sample.feature_vector:
+            pred = self._estimator.predict(sample.feature_vector, base_confidence=sample.confidence)
+            if pred is not None:
+                raw_x, raw_y, conf = pred
+                calibrated = True
+
+        filtered_valid = tracking_ok and conf >= self._settings.min_tracking_confidence
+        filtered = self._coord_filter.update(sample.timestamp, raw_x, raw_y, valid=filtered_valid)
+
+        show_cursor = (
+            self._pointer_preview_enabled
+            and self._state_machine.mode == AppMode.PREVIEW
+            and filtered is not None
+            and filtered_valid
+        )
+        if show_cursor and filtered is not None:
+            self._gaze_cursor.update_position(
+                filtered[0],
+                filtered[1],
+                confidence=conf,
+                calibrated=calibrated,
+                visible=True,
+            )
+        else:
+            self._gaze_cursor.hide()
+
+        if filtered is None:
+            return sample
+
+        return TrackingSample(
+            timestamp=sample.timestamp,
+            face_detected=sample.face_detected,
+            confidence=conf,
+            eye_blink_left=sample.eye_blink_left,
+            eye_blink_right=sample.eye_blink_right,
+            gaze_x=filtered[0],
+            gaze_y=filtered[1],
+            gaze_valid=sample.gaze_valid and filtered_valid,
+            gaze_calibrated=calibrated,
+            feature_vector=sample.feature_vector,
+            head_yaw_deg=sample.head_yaw_deg,
+            head_pitch_deg=sample.head_pitch_deg,
+            head_roll_deg=sample.head_roll_deg,
+            active_window_title=sample.active_window_title,
+            has_eligible_target=sample.has_eligible_target,
+            target_id=sample.target_id,
+            target_label=sample.target_label,
+        )
+
     def _on_fatal_error(self, message: str) -> None:
         self._camera_active = False
+        self._coord_filter.reset()
+        self._gaze_cursor.hide()
         self._state_machine.set_error(message)
         self._logger.log_status("error", AppMode.ERROR, message)
         self._pill.update_status(AppMode.ERROR, False, False)
@@ -243,6 +415,8 @@ class EyeControlAppController:
         self._worker.stop()
         self._worker.wait(2000)
         self._overlay.close()
+        self._gaze_cursor.close()
+        self._calibration_window.close()
         self._pill.close()
         self._tray.hide()
         self._app.quit()

@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QApplication
 
 from eyecontrol.camera.source import CameraSource
 from eyecontrol.config.settings import EyeControlSettings
+from eyecontrol.gaze.calibration import CalibrationStore
 
 
 def _pkg_version(name: str) -> str:
@@ -59,6 +60,18 @@ def collect_diagnostics(settings: EyeControlSettings) -> dict[str, Any]:
         app.quit()
 
     camera_probe = CameraSource.probe_camera(settings.camera.index)
+    cal_store = CalibrationStore(settings.calibration_path)
+    persisted_cal = cal_store.load()
+    cal_info: dict[str, Any] = {
+        "path": str(cal_store.path),
+        "exists": cal_store.exists(),
+        "valid": persisted_cal is not None,
+    }
+    if persisted_cal is not None:
+        cal_info["model_name"] = persisted_cal.report.model_name
+        cal_info["quality_passed"] = persisted_cal.report.quality_passed
+        cal_info["mean_error_px"] = persisted_cal.report.mean_error_px
+        cal_info["mean_error_norm"] = persisted_cal.report.mean_error_norm
 
     return {
         "os": platform.platform(),
@@ -82,6 +95,7 @@ def collect_diagnostics(settings: EyeControlSettings) -> dict[str, Any]:
             "exists": model_exists,
             "size_bytes": model_size,
         },
+        "calibration": cal_info,
         "camera": camera_probe,
         "displays": screens_info,
     }

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Callable
+from typing import Callable, Optional
 
 from PySide6.QtGui import QAction, QActionGroup, QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon, QWidget
@@ -38,6 +38,8 @@ class EyeControlTray(QSystemTrayIcon):
         on_scroll_mode_changed: Callable[[ScrollMode], None],
         on_exit: Callable[[], None],
         initial_scroll_mode: ScrollMode = ScrollMode.ZONE,
+        on_start_calibration: Optional[Callable[[], None]] = None,
+        on_delete_calibration: Optional[Callable[[], None]] = None,
     ) -> None:
         super().__init__(_create_tray_icon(), parent)
         self.setToolTip("EyeControl (PREVIEW ONLY)")
@@ -51,6 +53,16 @@ class EyeControlTray(QSystemTrayIcon):
         open_action = QAction("Open Diagnostics", menu)
         open_action.triggered.connect(on_open_diagnostics)
         menu.addAction(open_action)
+
+        if on_start_calibration is not None:
+            cal_action = QAction("Run 9-Point Calibration", menu)
+            cal_action.triggered.connect(on_start_calibration)
+            menu.addAction(cal_action)
+
+        if on_delete_calibration is not None:
+            del_cal_action = QAction("Delete Calibration", menu)
+            del_cal_action.triggered.connect(on_delete_calibration)
+            menu.addAction(del_cal_action)
 
         self._pause_action = QAction("Pause Tracking", menu)
         self._pause_action.triggered.connect(on_toggle_pause)

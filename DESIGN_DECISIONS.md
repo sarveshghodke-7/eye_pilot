@@ -1,4 +1,4 @@
-# EyeControl — Design Decisions (Phase 0 & Phase 1)
+# EyeControl — Design Decisions (Phase 0–2)
 
 ## 1. Strict Layered Pipeline & Safety Gate
 Perception (`CameraSource` -> `FaceTracker` -> `FeatureExtractor`), gesture interpretation (`BlinkDetector`, `GestureRecognizer`, `InteractionStateMachine`), and execution policy (`PreviewPolicy`) are separated into independent modules communicating via immutable dataclasses (`TrackingSample`, `IntentEvent`, `AlertEvent`).
@@ -31,4 +31,12 @@ Desktop targets that are known to be inconsistent or unsupported without further
 - **Desktop shortcut icons:** Exposed through Explorer `SysListView32` / shell views with DPI-scaling quirks.
 - **Elevated (Administrator / UAC) windows:** Standard user-session apps cannot inspect or control elevated windows due to Windows UIPI (User Interface Privilege Isolation).
 - **Custom-rendered apps, full-screen games, and canvas-only WebViews:** May expose few or no accessible UIA bounding rectangles; later phases will expose confidence and unsupported status rather than inventing fake geometry or building a separate launcher.
+
+## 6. Phase 2 Calibration, Held-Out Validation, and Pointer Preview
+- **Feature vector (`FEATURE_SCHEMA_VERSION = 1`):** Combines normalized left/right/average iris-in-eye coordinates, eye aspect ratios, continuous head pose (`yaw`, `pitch`, `roll` in radians), and inter-ocular distance (`inter_ocular_dist`) so regression can compensate modest head shifts and distance changes while keeping head pose distinct from eye gaze.
+- **Leave-one-target-out validation:** `GazeEstimator.fit_and_evaluate` compares linear Ridge vs. degree-2 polynomial Ridge pipelines using `LeaveOneGroupOut` grouped by calibration target index (never random frame splits, which leak near-duplicate adjacent frames). Calibrations exceeding `max_acceptable_mean_error_norm` are rejected with an explicit reason instead of silently saving noisy fits.
+- **JSON model serialization:** Fitted `StandardScaler` + `Ridge` parameters are saved to `calibration/gaze_calibration.json` as plain JSON arrays rather than `pickle`, avoiding arbitrary-code-execution risks on load.
+- **One Euro smoothing & fail-closed pointer preview:** `CoordinateFilter` combines adaptive One Euro low-pass filtering, a small dead zone (`dead_zone_norm`), single-frame spike suppression, and a short face-loss hold before clearing (`None`). `GazeCursorOverlay` renders only on the preview overlay and hides whenever confidence is low, face is lost, or mode is not `PREVIEW`; the real OS cursor remains untouched (`move_os_cursor = False`).
+- **Known Phase 2 limitations:** Precision with a single 720p webcam is suited for large-target regions and zone navigation rather than dense small icons; multi-monitor calibration spans the primary screen in Phase 2 and will expand alongside Phase 3 target resolution.
+
 

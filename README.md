@@ -1,8 +1,8 @@
-# EyeControl (Phase 0 & Phase 1 — Preview / Alert-Only Prototype)
+# EyeControl (Phase 0–2 — Calibration & Preview Prototype)
 
 EyeControl is a local-first Windows 10/11 gaze-and-blink interaction layer built around an explicit separation between perception, intent recognition, and action execution.
 
-**Phase 0/1 Status:** Strictly **observe and alert-only (`PREVIEW` mode)**. EyeControl does **not** move the OS cursor, click, scroll the desktop, switch windows, close windows, or save/upload webcam frames.
+**Phase 0–2 Status:** Strictly **observe, calibrate, and preview (`PREVIEW` / `CALIBRATION` modes)**. EyeControl renders a transparent preview gaze marker overlay and action alerts, and does **not** move the real OS cursor, click, scroll the desktop, switch windows, close windows, or save/upload webcam frames.
 
 ## Requirements
 
@@ -33,7 +33,7 @@ Verify Python/package versions, camera availability, display geometry/DPI scalin
 .\.venv\Scripts\python.exe -m eyecontrol --diagnostics
 ```
 
-## Run the Preview App (Phase 1)
+## Run the Preview App (Phase 1 & Phase 2)
 
 ```powershell
 .\.venv\Scripts\python.exe -m eyecontrol
@@ -45,8 +45,11 @@ Optional flags:
 - `--config path\to\settings.json` — load custom thresholds/cooldowns
 - `--no-ui-preview` — hide live video canvas inside the diagnostics window (tracking still runs locally in memory)
 
-### Controls in Phase 1
-- **System tray icon**: Open Diagnostics, Pause/Resume Tracking, switch Scroll Mode (`Zone` / `Vertical Movement`), Exit.
+### Controls & Calibration (Phase 2)
+- **9-Point Calibration**: Click **Run 9-Point Calibration** in Diagnostics (or from the tray menu), look at each dot, and hold **`Space`** (or **Hold to Capture Target**) until samples fill. EyeControl validates accuracy using leave-one-target-out cross-validation and rejects poor calibrations automatically.
+- **Delete / Recalibrate**: Use **Delete Calibration** in Diagnostics or the tray menu to clear `calibration/gaze_calibration.json`.
+- **Gaze Cursor Preview**: Toggle **Show gaze cursor overlay** in Diagnostics to render a non-activating preview ring without moving the real OS cursor.
+- **System tray icon**: Open Diagnostics, Run/Delete Calibration, Pause/Resume Tracking, switch Scroll Mode (`Zone` / `Vertical Movement`), Exit.
 - **Emergency Pause shortcut** inside Diagnostics window: `Ctrl+Alt+P` (or Pause/Resume button).
 - **Alert overlay**: Non-focus-stealing, click-through toast showing predicted actions (`Single Blink`, `Open Candidate`, `Close Candidate`, `Scroll Up`, `Scroll Down`, `Switch Previous`, `Switch Next`) and confidence.
 
