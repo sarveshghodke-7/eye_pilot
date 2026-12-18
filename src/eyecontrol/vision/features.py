@@ -28,6 +28,23 @@ LEFT_EYE_INDICES = _unique_indices(vision.FaceLandmarksConnections.FACE_LANDMARK
 RIGHT_EYE_INDICES = _unique_indices(vision.FaceLandmarksConnections.FACE_LANDMARKS_RIGHT_EYE)
 
 
+FEATURE_SCHEMA_VERSION = 1
+FEATURE_NAMES: tuple[str, ...] = (
+    "left_iris_x",
+    "left_iris_y",
+    "right_iris_x",
+    "right_iris_y",
+    "avg_iris_x",
+    "avg_iris_y",
+    "eye_aspect_left",
+    "eye_aspect_right",
+    "head_yaw_rad",
+    "head_pitch_rad",
+    "head_roll_rad",
+    "inter_ocular_dist",
+)
+
+
 def _mean_xy(landmarks: list[object], indices: tuple[int, ...]) -> Optional[tuple[float, float]]:
     if not indices or max(indices) >= len(landmarks):
         return None
@@ -36,12 +53,13 @@ def _mean_xy(landmarks: list[object], indices: tuple[int, ...]) -> Optional[tupl
     return (sum(xs) / len(xs), sum(ys) / len(ys))
 
 
-def _iris_ratio_in_eye(
+def _eye_metrics(
     landmarks: list[object],
     eye_indices: tuple[int, ...],
     iris_indices: tuple[int, ...],
-) -> Optional[tuple[float, float]]:
-    """Compute normalized iris position within the eye contour bounding box [0..1]."""
+    mirror_horizontal: bool = True,
+) -> Optional[tuple[float, float, float, tuple[float, float]]]:
+    """Return (iris_rx, iris_ry, aspect_ratio, eye_center_xy) normalized to the eye contour."""
     if not eye_indices or max(eye_indices) >= len(landmarks):
         return None
     iris_center = _mean_xy(landmarks, iris_indices)
@@ -57,9 +75,13 @@ def _iris_ratio_in_eye(
     if span_x < 1e-4 or span_y < 1e-4:
         return None
 
-    rx = (iris_center[0] - min_x) / span_x
-    ry = (iris_center[1] - min_y) / span_y
-    return (max(0.0, min(1.0, rx)), max(0.0, min(1.0, ry)))
+    rx = max(0.0, min(1.0, (iris_center[0] - min_x) / span_x))
+    if mirror_horizontal:
+        rx = 1.0 - rx
+    ry = max(0.0, min(1.0, (iris_center[1] - min_y) / span_y))
+    aspect = span_y / span_x
+    center = ((min_x + max_x) / 2.0, (min_y + max_y) / 2.0)
+    return (rx, ry, aspect, center)
 
 
 def _head_euler_deg(matrix: Optional[np.ndarray]) -> tuple[float, float, float]:
@@ -128,27 +150,48 @@ class FeatureExtractor:
         blink_left = float(obs.blendshapes.get("eyeBlinkLeft", 0.0))
         blink_right = float(obs.blendshapes.get("eyeBlinkRight", 0.0))
 
-        left_ratio = _iris_ratio_in_eye(obs.landmarks, LEFT_EYE_INDICES, LEFT_IRIS_INDICES)
-        right_ratio = _iris_ratio_in_eye(obs.landmarks, RIGHT_EYE_INDICES, RIGHT_IRIS_INDICES)
+        left_m = _eye_metrics(obs.landmarks, LEFT_EYE_INDICES, LEFT_IRIS_INDICES, self._mirror_horizontal)
+        right_m = _eye_metrics(obs.landmarks, RIGHT_EYE_INDICES, RIGHT_IRIS_INDICES, self._mirror_horizontal)
 
-        ratios = [r for r in (left_ratio, right_ratio) if r is not None]
-        if ratios:
-            avg_x = sum(r[0] for r in ratios) / len(ratios)
-            avg_y = sum(r[1] for r in ratios) / len(ratios)
-            if self._mirror_horizontal:
-                avg_x = 1.0 - avg_x
-            # Center-gain scaling helps uncalibrated iris-in-eye offsets reach zone edges comfortably.
+        yaw_deg, pitch_deg, roll_deg = _head_euler_deg(obs.transformation_matrix)
+        active_title = _active_window_title_windows() if self._include_window_title else ""
+
+        valid_eyes = [m for m in (left_m, right_m) if m is not None]
+        if valid_eyes:
+            avg_x = sum(m[0] for m in valid_eyes) / len(valid_eyes)
+            avg_y = sum(m[1] for m in valid_eyes) / len(valid_eyes)
+            lx, ly, la = (left_m[0], left_m[1], left_m[2]) if left_m is not None else (avg_x, avg_y, valid_eyes[0][2])
+            rx, ry, ra = (right_m[0], right_m[1], right_m[2]) if right_m is not None else (avg_x, avg_y, valid_eyes[0][2])
+            if left_m is not None and right_m is not None:
+                iod = math.hypot(left_m[3][0] - right_m[3][0], left_m[3][1] - right_m[3][1])
+            else:
+                iod = 0.0
+
+            feature_vector: tuple[float, ...] = (
+                lx,
+                ly,
+                rx,
+                ry,
+                avg_x,
+                avg_y,
+                la,
+                ra,
+                math.radians(yaw_deg),
+                math.radians(pitch_deg),
+                math.radians(roll_deg),
+                iod,
+            )
+
+            # Uncalibrated center-gain proxy used before Phase 2 calibration is present.
             gaze_x = max(0.0, min(1.0, 0.5 + (avg_x - 0.5) * 2.2))
             gaze_y = max(0.0, min(1.0, 0.5 + (avg_y - 0.5) * 2.5))
             gaze_valid = max(blink_left, blink_right) < 0.45
-            confidence = 0.85 if len(ratios) == 2 else 0.70
+            confidence = 0.85 if len(valid_eyes) == 2 else 0.70
         else:
+            feature_vector = ()
             gaze_x, gaze_y = 0.5, 0.5
             gaze_valid = False
             confidence = 0.50
-
-        yaw, pitch, roll = _head_euler_deg(obs.transformation_matrix)
-        active_title = _active_window_title_windows() if self._include_window_title else ""
 
         return TrackingSample(
             timestamp=obs.timestamp,
@@ -159,9 +202,11 @@ class FeatureExtractor:
             gaze_x=gaze_x,
             gaze_y=gaze_y,
             gaze_valid=gaze_valid,
-            head_yaw_deg=yaw,
-            head_pitch_deg=pitch,
-            head_roll_deg=roll,
+            gaze_calibrated=False,
+            feature_vector=feature_vector,
+            head_yaw_deg=yaw_deg,
+            head_pitch_deg=pitch_deg,
+            head_roll_deg=roll_deg,
             active_window_title=active_title,
         )
 

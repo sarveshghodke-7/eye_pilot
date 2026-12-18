@@ -8,6 +8,7 @@ import pytest
 
 from eyecontrol.vision.face_tracker import FaceObservation, FaceTracker, FaceTrackerError
 from eyecontrol.vision.features import (
+    FEATURE_NAMES,
     LEFT_EYE_INDICES,
     LEFT_IRIS_INDICES,
     RIGHT_EYE_INDICES,
@@ -62,6 +63,9 @@ def test_feature_extractor_extracts_blink_and_suppresses_gaze_during_blink() -> 
     assert sample_open.eye_blink_left == pytest.approx(0.05)
     assert sample_open.eye_blink_right == pytest.approx(0.07)
     assert sample_open.gaze_y < 0.25  # Looking up
+    assert len(sample_open.feature_vector) == len(FEATURE_NAMES)
+    assert sample_open.feature_vector[-1] == pytest.approx(0.30)  # inter-ocular distance (0.65 - 0.35)
+    assert sample_open.gaze_calibrated is False
 
     obs_closed = FaceObservation(
         timestamp=1.1,
