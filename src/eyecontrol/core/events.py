@@ -65,6 +65,8 @@ class TrackingSample:
     gaze_x: float  # Normalized [0.0, 1.0] horizontal estimate (left=0, right=1)
     gaze_y: float  # Normalized [0.0, 1.0] vertical estimate (top=0, bottom=1)
     gaze_valid: bool = True
+    gaze_calibrated: bool = False
+    feature_vector: tuple[float, ...] = ()
     head_yaw_deg: float = 0.0
     head_pitch_deg: float = 0.0
     head_roll_deg: float = 0.0
@@ -72,6 +74,60 @@ class TrackingSample:
     has_eligible_target: bool = False
     target_id: str = ""
     target_label: str = ""
+
+
+@dataclass(frozen=True)
+class CalibrationTarget:
+    """One screen calibration point in normalized [0.0, 1.0] display coordinates."""
+
+    index: int
+    label: str
+    norm_x: float
+    norm_y: float
+
+
+@dataclass(frozen=True)
+class CalibrationSample:
+    """Single accepted feature observation paired with a confirmed calibration target."""
+
+    target_index: int
+    target_x: float
+    target_y: float
+    features: tuple[float, ...]
+    timestamp: float
+    confidence: float
+
+
+@dataclass(frozen=True)
+class CalibrationTargetMetrics:
+    """Held-out evaluation metrics for a single calibration target region."""
+
+    target_index: int
+    label: str
+    target_x: float
+    target_y: float
+    sample_count: int
+    mean_error_norm: float
+    mean_error_px: float
+
+
+@dataclass(frozen=True)
+class CalibrationReport:
+    """Summary of held-out calibration validation and quality gating."""
+
+    model_name: str
+    sample_count: int
+    target_count: int
+    mean_error_norm: float
+    median_error_norm: float
+    p95_error_norm: float
+    mean_error_px: float
+    median_error_px: float
+    screen_width_px: int
+    screen_height_px: int
+    quality_passed: bool
+    rejection_reason: str = ""
+    per_target: tuple[CalibrationTargetMetrics, ...] = ()
 
 
 @dataclass(frozen=True)

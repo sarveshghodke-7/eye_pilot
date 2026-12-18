@@ -65,6 +65,30 @@ class ActionPolicyConfig(BaseModel):
     allow_close_window: bool = Field(default=False)
 
 
+class CalibrationConfig(BaseModel):
+    """Configuration for 9-point gaze calibration and held-out validation."""
+
+    margin_norm: float = Field(default=0.10, ge=0.04, le=0.25)
+    samples_per_target: int = Field(default=18, ge=6, le=100)
+    min_samples_per_target: int = Field(default=8, ge=4, le=60)
+    settle_discard_s: float = Field(default=0.18, ge=0.0, le=1.5)
+    max_acceptable_mean_error_norm: float = Field(default=0.22, ge=0.05, le=0.6)
+    ridge_alpha: float = Field(default=1.5, ge=0.01, le=100.0)
+    max_feature_mad_z: float = Field(default=3.2, ge=1.5, le=8.0)
+
+
+class FilterConfig(BaseModel):
+    """One Euro-style coordinate smoothing, dead-zone, and outlier filter config."""
+
+    enabled: bool = Field(default=True)
+    min_cutoff: float = Field(default=1.2, ge=0.05, le=20.0)
+    beta: float = Field(default=0.08, ge=0.0, le=5.0)
+    d_cutoff: float = Field(default=1.0, ge=0.05, le=20.0)
+    dead_zone_norm: float = Field(default=0.008, ge=0.0, le=0.1)
+    max_jump_norm: float = Field(default=0.35, ge=0.05, le=1.0)
+    face_loss_hold_s: float = Field(default=0.25, ge=0.0, le=2.0)
+
+
 class UIConfig(BaseModel):
     """Overlay and diagnostics UI configuration."""
 
@@ -72,6 +96,8 @@ class UIConfig(BaseModel):
     high_risk_alert_duration_ms: int = Field(default=3500, ge=500, le=15000)
     alert_rate_limit_s: float = Field(default=0.35, ge=0.0, le=5.0)
     emergency_pause_shortcut: str = Field(default="Ctrl+Alt+P")
+    show_gaze_cursor_overlay: bool = Field(default=True)
+    gaze_cursor_radius_px: int = Field(default=14, ge=6, le=40)
 
 
 class EyeControlSettings(BaseModel):
@@ -80,11 +106,14 @@ class EyeControlSettings(BaseModel):
     camera: CameraConfig = Field(default_factory=CameraConfig)
     blink: BlinkConfig = Field(default_factory=BlinkConfig)
     zones: GazeZoneConfig = Field(default_factory=GazeZoneConfig)
+    calibration: CalibrationConfig = Field(default_factory=CalibrationConfig)
+    filtering: FilterConfig = Field(default_factory=FilterConfig)
     policy: ActionPolicyConfig = Field(default_factory=ActionPolicyConfig)
     ui: UIConfig = Field(default_factory=UIConfig)
     scroll_mode: ScrollMode = Field(default=ScrollMode.ZONE)
     min_tracking_confidence: float = Field(default=0.55, ge=0.1, le=0.99)
     model_path: str = Field(default="models/face_landmarker.task")
+    calibration_path: str = Field(default="calibration/gaze_calibration.json")
     event_log_path: str = Field(default="logs/events.jsonl")
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = Field(default="INFO")
     save_raw_video: bool = Field(
