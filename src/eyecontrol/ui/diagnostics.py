@@ -1,0 +1,220 @@
+"""Diagnostics window displaying tracking state, blink scores, scroll mode, and alert log."""
+
+from __future__ import annotations
+
+from typing import Callable, Optional
+
+import cv2
+import numpy as np
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QCloseEvent, QFont, QImage, QKeySequence, QPixmap, QShortcut
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QFormLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QListWidget,
+    QMainWindow,
+    QProgressBar,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from eyecontrol.core.events import AlertEvent, AppMode, GazeZone, ScrollMode, TrackingSample
+
+
+class DiagnosticsWindow(QMainWindow):
+    """Local diagnostics panel for Phase 0/1 verification and live signal inspection."""
+
+    def __init__(
+        self,
+        initial_scroll_mode: ScrollMode,
+        emergency_shortcut: str,
+        on_toggle_pause: Callable[[], None],
+        on_scroll_mode_changed: Callable[[ScrollMode], None],
+        on_simulate_target_changed: Callable[[bool], None],
+        on_exit: Callable[[], None],
+        show_video: bool = True,
+    ) -> None:
+        super().__init__()
+        self._on_toggle_pause = on_toggle_pause
+        self._on_scroll_mode_changed = on_scroll_mode_changed
+        self._on_simulate_target_changed = on_simulate_target_changed
+        self._on_exit = on_exit
+
+        self.setWindowTitle("EyeControl — Phase 1 Diagnostics (PREVIEW ONLY)")
+        self.resize(860, 620)
+
+        root = QWidget()
+        self.setCentralWidget(root)
+        main_layout = QHBoxLayout(root)
+        main_layout.setContentsMargins(14, 14, 14, 14)
+        main_layout.setSpacing(14)
+
+        # Left column: camera/landmark debug preview + status controls
+        left_col = QVBoxLayout()
+        left_col.setSpacing(10)
+
+        banner = QLabel("PREVIEW / OBSERVE-ONLY MODE — Real desktop actions are disabled.")
+        banner.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+        banner.setStyleSheet(
+            "background-color: #1E293B; color: #7DD3FC; padding: 8px 10px; border-radius: 6px;"
+        )
+        left_col.addWidget(banner)
+
+        self._video_label = QLabel("Waiting for webcam feed...")
+        self._video_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._video_label.setMinimumSize(420, 315)
+        self._video_label.setStyleSheet(
+            "background-color: #0F172A; color: #94A3B8; border: 1px solid #334155; border-radius: 8px;"
+        )
+        left_col.addWidget(self._video_label, stretch=1)
+
+        controls_row = QHBoxLayout()
+        self._show_video_cb = QCheckBox("Show local landmark preview")
+        self._show_video_cb.setChecked(show_video)
+        controls_row.addWidget(self._show_video_cb)
+
+        self._sim_target_cb = QCheckBox("Simulate hovered target (Open Candidate test)")
+        self._sim_target_cb.toggled.connect(self._on_simulate_target_changed)
+        controls_row.addWidget(self._sim_target_cb)
+        left_col.addLayout(controls_row)
+
+        btn_row = QHBoxLayout()
+        self._pause_btn = QPushButton(f"Pause ({emergency_shortcut})")
+        self._pause_btn.clicked.connect(self._on_toggle_pause)
+        btn_row.addWidget(self._pause_btn)
+
+        exit_btn = QPushButton("Exit App")
+        exit_btn.clicked.connect(self._on_exit)
+        btn_row.addWidget(exit_btn)
+        left_col.addLayout(btn_row)
+
+        main_layout.addLayout(left_col, stretch=3)
+
+        # Right column: telemetry, scroll mode, and alert log
+        right_col = QVBoxLayout()
+        right_col.setSpacing(10)
+
+        status_group = QGroupBox("Tracking & Mode Telemetry")
+        form = QFormLayout(status_group)
+
+        self._mode_label = QLabel(AppMode.PREVIEW.value)
+        self._mode_label.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
+        self._tracking_label = QLabel("Initializing...")
+        self._gaze_label = QLabel("x=0.50, y=0.50 (center)")
+        self._head_label = QLabel("yaw=0.0°, pitch=0.0°, roll=0.0°")
+
+        self._left_blink_bar = QProgressBar()
+        self._left_blink_bar.setRange(0, 100)
+        self._right_blink_bar = QProgressBar()
+        self._right_blink_bar.setRange(0, 100)
+
+        self._scroll_combo = QComboBox()
+        self._scroll_combo.addItem("Zone (Top / Bottom)", ScrollMode.ZONE)
+        self._scroll_combo.addItem("Vertical Movement", ScrollMode.MOVEMENT)
+        idx = 0 if initial_scroll_mode == ScrollMode.ZONE else 1
+        self._scroll_combo.setCurrentIndex(idx)
+        self._scroll_combo.currentIndexChanged.connect(self._handle_scroll_combo)
+
+        form.addRow("App Mode:", self._mode_label)
+        form.addRow("Face Tracking:", self._tracking_label)
+        form.addRow("Blink Left:", self._left_blink_bar)
+        form.addRow("Blink Right:", self._right_blink_bar)
+        form.addRow("Uncalibrated Iris:", self._gaze_label)
+        form.addRow("Head Pose:", self._head_label)
+        form.addRow("Scroll Mode:", self._scroll_combo)
+        right_col.addWidget(status_group)
+
+        log_group = QGroupBox("Recent Predicted Alerts (Not Executed)")
+        log_layout = QVBoxLayout(log_group)
+        self._alert_list = QListWidget()
+        log_layout.addWidget(self._alert_list)
+        right_col.addWidget(log_group, stretch=1)
+
+        main_layout.addLayout(right_col, stretch=2)
+
+        shortcut = QShortcut(QKeySequence(emergency_shortcut), self)
+        shortcut.activated.connect(self._on_toggle_pause)
+
+    @property
+    def show_video_enabled(self) -> bool:
+        return self._show_video_cb.isChecked()
+
+    def _handle_scroll_combo(self, index: int) -> None:
+        mode = self._scroll_combo.itemData(index)
+        if isinstance(mode, ScrollMode):
+            self._on_scroll_mode_changed(mode)
+
+    def update_state(
+        self,
+        mode: AppMode,
+        scroll_mode: ScrollMode,
+        sample: Optional[TrackingSample],
+        zone: GazeZone,
+        error_msg: Optional[str] = None,
+    ) -> None:
+        """Refresh telemetry fields with latest state and sample."""
+        self._mode_label.setText(mode.value if not error_msg else f"{mode.value}: {error_msg}")
+        self._pause_btn.setText("Resume Preview" if mode == AppMode.PAUSED else "Pause Tracking")
+
+        target_idx = 0 if scroll_mode == ScrollMode.ZONE else 1
+        if self._scroll_combo.currentIndex() != target_idx:
+            self._scroll_combo.blockSignals(True)
+            self._scroll_combo.setCurrentIndex(target_idx)
+            self._scroll_combo.blockSignals(False)
+
+        if sample is None:
+            return
+
+        if sample.face_detected:
+            self._tracking_label.setText(f"Detected (conf {sample.confidence:.2f})")
+        else:
+            self._tracking_label.setText("No face detected (actions frozen)")
+
+        self._left_blink_bar.setValue(int(round(sample.eye_blink_left * 100)))
+        self._left_blink_bar.setFormat(f"{sample.eye_blink_left:.2f}")
+        self._right_blink_bar.setValue(int(round(sample.eye_blink_right * 100)))
+        self._right_blink_bar.setFormat(f"{sample.eye_blink_right:.2f}")
+
+        gaze_state = zone.value if sample.gaze_valid else "suppressed"
+        self._gaze_label.setText(f"x={sample.gaze_x:.2f}, y={sample.gaze_y:.2f} ({gaze_state})")
+        self._head_label.setText(
+            f"yaw={sample.head_yaw_deg:+.1f}°, pitch={sample.head_pitch_deg:+.1f}°, roll={sample.head_roll_deg:+.1f}°"
+        )
+
+    def update_video_frame(self, frame_bgr: Optional[np.ndarray]) -> None:
+        """Render an in-memory BGR preview frame onto the diagnostics canvas."""
+        if not self.show_video_enabled:
+            self._video_label.setPixmap(QPixmap())
+            self._video_label.setText("Local video preview hidden (tracking still active)")
+            return
+        if frame_bgr is None:
+            return
+
+        rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
+        h, w, ch = rgb.shape
+        qimg = QImage(rgb.data, w, h, ch * w, QImage.Format.Format_RGB888)
+        pixmap = QPixmap.fromImage(qimg).scaled(
+            self._video_label.size(),
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        self._video_label.setPixmap(pixmap)
+
+    def append_alert(self, alert: AlertEvent) -> None:
+        """Prepend an AlertEvent summary to the diagnostics list."""
+        target = f" [{alert.target_label}]" if alert.target_label else ""
+        entry = f"{alert.action_label}{target} ({alert.confidence * 100:.0f}%) — {alert.reason}"
+        self._alert_list.insertItem(0, entry)
+        while self._alert_list.count() > 50:
+            self._alert_list.takeItem(self._alert_list.count() - 1)
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        # Closing the diagnostics window hides it to the tray instead of killing background preview.
+        event.ignore()
+        self.hide()
+
