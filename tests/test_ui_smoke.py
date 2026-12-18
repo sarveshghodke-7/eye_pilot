@@ -5,9 +5,11 @@ import os
 import pytest
 from PySide6.QtWidgets import QApplication
 
+from eyecontrol.config.settings import CalibrationConfig
 from eyecontrol.core.events import AlertEvent, AppMode, GazeZone, ScrollMode, TrackingSample
+from eyecontrol.ui.calibration import CalibrationWindow
 from eyecontrol.ui.diagnostics import DiagnosticsWindow
-from eyecontrol.ui.overlay import AlertOverlay, StatusIndicatorPill
+from eyecontrol.ui.overlay import AlertOverlay, GazeCursorOverlay, StatusIndicatorPill
 
 
 @pytest.fixture(scope="module")
@@ -86,4 +88,23 @@ def test_diagnostics_window_updates_telemetry_and_alerts(qapp: QApplication) -> 
     )
     assert win._alert_list.count() == 1
     win.close()
+
+
+def test_gaze_cursor_overlay_and_calibration_window_smoke(qapp: QApplication) -> None:
+    cursor = GazeCursorOverlay(radius_px=12)
+    cursor.update_position(0.5, 0.5, confidence=0.9, calibrated=True, visible=True)
+    assert cursor.isVisible()
+    cursor.update_position(0.5, 0.5, confidence=0.0, calibrated=True, visible=False)
+    assert not cursor.isVisible()
+    cursor.close()
+
+    cal_win = CalibrationWindow(
+        config=CalibrationConfig(samples_per_target=6, min_samples_per_target=4, settle_discard_s=0.0),
+        min_confidence=0.5,
+        on_completed=lambda _est, _rep: None,
+        on_cancelled=lambda: None,
+    )
+    assert len(cal_win.collector.targets) == 9
+    cal_win.close()
+
 

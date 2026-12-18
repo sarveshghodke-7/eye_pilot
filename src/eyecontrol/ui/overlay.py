@@ -6,7 +6,7 @@ import time
 from typing import Optional
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QColor, QFont
+from PySide6.QtGui import QColor, QFont, QPainter, QPaintEvent, QPen
 from PySide6.QtWidgets import QApplication, QFrame, QLabel, QVBoxLayout, QWidget
 
 from eyecontrol.config.settings import UIConfig
@@ -175,4 +175,65 @@ class AlertOverlay(QWidget):
         )
         self._hide_timer.start(duration)
         return True
+
+
+class GazeCursorOverlay(QWidget):
+    """Non-activating, click-through gaze marker rendered in PREVIEW mode (never moves OS cursor)."""
+
+    def __init__(self, radius_px: int = 14) -> None:
+        super().__init__(None)
+        self._radius = max(6, int(radius_px))
+        self._calibrated = False
+        self._confidence = 0.0
+        _apply_non_activating_overlay_flags(self)
+        size = self._radius * 2 + 8
+        self.setFixedSize(size, size)
+
+    def update_position(
+        self,
+        norm_x: float,
+        norm_y: float,
+        confidence: float,
+        calibrated: bool,
+        visible: bool = True,
+    ) -> None:
+        """Move the preview gaze marker on the primary screen or hide when invalid."""
+        if not visible:
+            self.hide()
+            return
+        screen = QApplication.primaryScreen()
+        if screen is None:
+            self.hide()
+            return
+
+        geo = screen.geometry()
+        cx = geo.left() + int(round(max(0.0, min(1.0, norm_x)) * geo.width()))
+        cy = geo.top() + int(round(max(0.0, min(1.0, norm_y)) * geo.height()))
+        self._calibrated = calibrated
+        self._confidence = confidence
+        self.move(cx - self.width() // 2, cy - self.height() // 2)
+        if not self.isVisible():
+            self.show()
+        self.raise_()
+        self.update()
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        del event
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        alpha = int(120 + 115 * max(0.0, min(1.0, self._confidence)))
+        ring_color = QColor(52, 211, 153, alpha) if self._calibrated else QColor(56, 189, 248, alpha)
+        fill_color = QColor(52, 211, 153, 55) if self._calibrated else QColor(56, 189, 248, 45)
+
+        center = self.rect().center()
+        painter.setPen(QPen(ring_color, 2.5))
+        painter.setBrush(fill_color)
+        painter.drawEllipse(center, self._radius, self._radius)
+
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(ring_color)
+        painter.drawEllipse(center, 3, 3)
+        painter.end()
+
 
