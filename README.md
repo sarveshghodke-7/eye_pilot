@@ -1,8 +1,8 @@
-# EyeControl (Phase 0–2 — Calibration & Preview Prototype)
+# EyeControl (Phase 0–3 — Calibration, Gaze Preview & Target Detection)
 
 EyeControl is a local-first Windows 10/11 gaze-and-blink interaction layer built around an explicit separation between perception, intent recognition, and action execution.
 
-**Phase 0–2 Status:** Strictly **observe, calibrate, and preview (`PREVIEW` / `CALIBRATION` modes)**. EyeControl renders a transparent preview gaze marker overlay and action alerts, and does **not** move the real OS cursor, click, scroll the desktop, switch windows, close windows, or save/upload webcam frames.
+**Phase 0–3 Status:** Strictly **observe, calibrate, detect targets, and preview (`PREVIEW` / `CALIBRATION` modes)**. EyeControl highlights eligible desktop targets under gaze using Windows UI Automation, renders a preview gaze marker and action alerts, and does **not** move the real OS cursor, click, scroll the desktop, switch windows, close windows, or save/upload webcam frames.
 
 ## Requirements
 
@@ -45,9 +45,11 @@ Optional flags:
 - `--config path\to\settings.json` — load custom thresholds/cooldowns
 - `--no-ui-preview` — hide live video canvas inside the diagnostics window (tracking still runs locally in memory)
 
-### Controls & Calibration (Phase 2)
+### Controls, Calibration & Target Detection (Phase 2 & Phase 3)
 - **9-Point Calibration**: Click **Run 9-Point Calibration** in Diagnostics (or from the tray menu), look at each dot, and hold **`Space`** (or **Hold to Capture Target**) until samples fill. EyeControl validates accuracy using leave-one-target-out cross-validation and rejects poor calibrations automatically.
 - **Delete / Recalibrate**: Use **Delete Calibration** in Diagnostics or the tray menu to clear `calibration/gaze_calibration.json`.
+- **Live UIA Target Detection & Highlight**: Toggle **Live UIA target detection** and **Highlight hovered target** in Diagnostics. EyeControl resolves accessible desktop controls under gaze (`Windows UI Automation -> Win32 geometry`), requires sustained dwell (`0.55s` default) and confidence (`>= 0.60`), and highlights eligible targets without stealing focus or clicking.
+- **UIA Capability Probe**: Click **Run UIA Probe** in Diagnostics (or run `--diagnostics`) to inspect foreground window, Taskbar (`Shell_TrayWnd`), and Desktop (`Progman`) UIA accessibility and DPI awareness.
 - **Gaze Cursor Preview**: Toggle **Show gaze cursor overlay** in Diagnostics to render a non-activating preview ring without moving the real OS cursor.
 - **System tray icon**: Open Diagnostics, Run/Delete Calibration, Pause/Resume Tracking, switch Scroll Mode (`Zone` / `Vertical Movement`), Exit.
 - **Emergency Pause shortcut** inside Diagnostics window: `Ctrl+Alt+P` (or Pause/Resume button).

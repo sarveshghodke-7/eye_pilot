@@ -1,4 +1,4 @@
-# EyeControl — Design Decisions (Phase 0–2)
+# EyeControl — Design Decisions (Phase 0–3)
 
 ## 1. Strict Layered Pipeline & Safety Gate
 Perception (`CameraSource` -> `FaceTracker` -> `FeatureExtractor`), gesture interpretation (`BlinkDetector`, `GestureRecognizer`, `InteractionStateMachine`), and execution policy (`PreviewPolicy`) are separated into independent modules communicating via immutable dataclasses (`TrackingSample`, `IntentEvent`, `AlertEvent`).
@@ -38,5 +38,14 @@ Desktop targets that are known to be inconsistent or unsupported without further
 - **JSON model serialization:** Fitted `StandardScaler` + `Ridge` parameters are saved to `calibration/gaze_calibration.json` as plain JSON arrays rather than `pickle`, avoiding arbitrary-code-execution risks on load.
 - **One Euro smoothing & fail-closed pointer preview:** `CoordinateFilter` combines adaptive One Euro low-pass filtering, a small dead zone (`dead_zone_norm`), single-frame spike suppression, and a short face-loss hold before clearing (`None`). `GazeCursorOverlay` renders only on the preview overlay and hides whenever confidence is low, face is lost, or mode is not `PREVIEW`; the real OS cursor remains untouched (`move_os_cursor = False`).
 - **Known Phase 2 limitations:** Precision with a single 720p webcam is suited for large-target regions and zone navigation rather than dense small icons; multi-monitor calibration spans the primary screen in Phase 2 and will expand alongside Phase 3 target resolution.
+
+## 7. Phase 3 Desktop Target Resolution, Dwell Gating, and Highlight Overlay
+- **Layered target strategy (`TargetResolver`):** Queries `WindowsUIABackend` (`pywinauto` / `IUIAutomation::ElementFromPoint`) first, falls back to `WindowGeometryBackend` (`user32.WindowFromPoint` + `GetWindowRect` at lower confidence `<= 0.54`), and keeps an optional `OCRFallbackBackend` disabled by default (`enable_ocr_fallback=False`, capped `<= 0.55`).
+- **Throttled background STA worker (`TargetWorker`):** UIA COM hit-tests run in a dedicated background `QThread` (initialized with `CoInitializeEx(2)` STA) throttled to `probe_interval_ms` (`120 ms` default), preventing slow accessibility trees from stalling the 30 fps webcam pipeline or the Qt UI thread.
+- **DPI coordinate conversion:** `normalized_to_physical` maps `[0, 1]` Qt screen coordinates into physical Win32 pixels via `devicePixelRatio()` for UIA lookup, and `physical_to_logical_bounds` maps returned Win32 `RECT` bounds back to Qt logical pixels for `TargetHighlightOverlay`.
+- **Container & self-window filtering:** Oversized containers (`> 55%` of screen area), tiny controls (`< 10 px`), unlabeled controls, disabled controls, and EyeControl's own `pid` are marked `is_actionable=False` with explicit `unsupported_reason` so low-confidence or background surfaces never highlight or create `OPEN_CANDIDATE`.
+- **Dwell + non-activating highlight (`TargetDwellTracker`, `TargetHighlightOverlay`):** Requires `0.55s` continuous hover (`grace_period_s=0.18s`) before setting `has_eligible_target=True`; resets immediately on face loss or low confidence. The highlight widget uses `WindowTransparentForInput`, `WindowDoesNotAcceptFocus`, and `WA_ShowWithoutActivating`.
+- **Capability probe (`--diagnostics` / Diagnostics UI):** Explicitly reports Taskbar (`Shell_TrayWnd`), Desktop (`Progman`), Foreground Window accessibility, and UIPI/custom-surface limitations rather than inventing fake targets.
+
 
 

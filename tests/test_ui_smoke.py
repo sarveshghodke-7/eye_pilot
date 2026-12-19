@@ -221,8 +221,48 @@ def test_app_controller_applies_calibration_and_suppresses_low_conf_pointer(
 
     controller.delete_calibration()
     assert not (tmp_path / "cal.json").exists()
+
+    # Phase 3: target dwell + highlight + low-confidence suppression in controller
+    controller._latest_candidate = TargetCandidate(
+        target_id="uia:1:Button:Run",
+        label="Run",
+        control_type="Button",
+        bounds=TargetBounds(200, 200, 320, 248),
+        confidence=0.90,
+        source="uia",
+        is_actionable=True,
+    )
+    t_base = TrackingSample(
+        timestamp=20.0,
+        face_detected=True,
+        confidence=0.9,
+        eye_blink_left=0.05,
+        eye_blink_right=0.05,
+        gaze_x=0.5,
+        gaze_y=0.5,
+        gaze_valid=True,
+    )
+    s_before = controller._apply_target_resolution_and_dwell(t_base)
+    assert s_before.has_eligible_target is False
+    assert controller._target_highlight.isVisible()
+
+    t_after = TrackingSample(
+        timestamp=20.7,
+        face_detected=True,
+        confidence=0.9,
+        eye_blink_left=0.05,
+        eye_blink_right=0.05,
+        gaze_x=0.5,
+        gaze_y=0.5,
+        gaze_valid=True,
+    )
+    s_after = controller._apply_target_resolution_and_dwell(t_after)
+    assert s_after.has_eligible_target is True
+    assert s_after.target_label == "Run"
+
     controller._overlay.close()
     controller._gaze_cursor.close()
+    controller._target_highlight.close()
     controller._calibration_window.close()
     controller._pill.close()
     controller._diagnostics.close()
