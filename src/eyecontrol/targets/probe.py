@@ -41,13 +41,6 @@ def run_target_capability_probe(max_children_scan: int = 30) -> TargetProbeRepor
     items: list[TargetProbeItem] = []
 
     try:
-        import comtypes
-
-        comtypes.CoInitialize()
-    except Exception:
-        pass
-
-    try:
         import pywinauto
         from pywinauto.uia_element_info import UIAElementInfo
     except Exception as exc:
@@ -71,7 +64,7 @@ def run_target_capability_probe(max_children_scan: int = 30) -> TargetProbeRepor
     try:
         hwnd = int(user32.GetForegroundWindow() or 0)
         if hwnd:
-            fg_info = UIAElementInfo.from_hwnd(hwnd)
+            fg_info = UIAElementInfo(hwnd)
             fg_bounds = _rect_to_bounds(fg_info.rectangle)
             children = fg_info.children()[:max_children_scan]
             items.append(
@@ -130,7 +123,7 @@ def run_target_capability_probe(max_children_scan: int = 30) -> TargetProbeRepor
     try:
         progman_hwnd = int(user32.FindWindowW("Progman", None) or 0)
         if progman_hwnd:
-            desk_info = UIAElementInfo.from_hwnd(progman_hwnd)
+            desk_info = UIAElementInfo(progman_hwnd)
             desk_bounds = _rect_to_bounds(desk_info.rectangle)
             desk_children = desk_info.descendants()[:max_children_scan]
             items.append(
@@ -170,3 +163,4 @@ def run_target_capability_probe(max_children_scan: int = 30) -> TargetProbeRepor
         items=tuple(items),
         limitations=_KNOWN_LIMITATIONS,
     )
+

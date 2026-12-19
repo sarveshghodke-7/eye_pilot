@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import sys
+import threading
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -14,16 +16,24 @@ from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
 from eyecontrol.actions.preview import PreviewPolicy
 from eyecontrol.camera.source import CameraError, CameraSource
 from eyecontrol.config.settings import EyeControlSettings, load_settings
-from eyecontrol.core.events import AppMode, CalibrationReport, ScrollMode, TrackingSample
+from eyecontrol.core.events import AppMode, CalibrationReport, ScrollMode, TargetCandidate, TrackingSample
 from eyecontrol.core.state_machine import InteractionStateMachine
 from eyecontrol.diagnostics_cli import print_diagnostics
 from eyecontrol.gaze.calibration import CalibrationStore
 from eyecontrol.gaze.estimator import GazeEstimator
 from eyecontrol.gaze.filtering import CoordinateFilter
 from eyecontrol.logging.event_log import EventLogger, configure_python_logging
+from eyecontrol.targets.dwell import DwellState, TargetDwellTracker
+from eyecontrol.targets.probe import run_target_capability_probe
+from eyecontrol.targets.resolver import TargetResolver, normalized_to_physical
 from eyecontrol.ui.calibration import CalibrationWindow
 from eyecontrol.ui.diagnostics import DiagnosticsWindow
-from eyecontrol.ui.overlay import AlertOverlay, GazeCursorOverlay, StatusIndicatorPill
+from eyecontrol.ui.overlay import (
+    AlertOverlay,
+    GazeCursorOverlay,
+    StatusIndicatorPill,
+    TargetHighlightOverlay,
+)
 from eyecontrol.ui.tray import EyeControlTray
 from eyecontrol.vision.face_tracker import (
     FaceTracker,
@@ -99,6 +109,45 @@ class VisionWorker(QThread):
             camera.close()
 
 
+class TargetWorker(QThread):
+    """Throttled background Windows UIA / geometry target lookup thread."""
+
+    target_resolved = Signal(object)  # Optional[TargetCandidate]
+
+    def __init__(self, settings: EyeControlSettings) -> None:
+        super().__init__()
+        self._settings = settings
+        self._running = True
+        self._lock = threading.Lock()
+        self._pending: Optional[tuple[int, int, int, int]] = None
+        self._last_probe_ts: float = 0.0
+
+    def request_lookup(self, phys_x: int, phys_y: int, screen_w: int, screen_h: int) -> None:
+        with self._lock:
+            self._pending = (phys_x, phys_y, screen_w, screen_h)
+
+    def stop(self) -> None:
+        self._running = False
+
+    def run(self) -> None:
+        resolver = TargetResolver(self._settings.targets)
+        interval_s = self._settings.targets.probe_interval_ms / 1000.0
+        while self._running:
+            now = time.monotonic()
+            req: Optional[tuple[int, int, int, int]] = None
+            if (now - self._last_probe_ts) >= interval_s:
+                with self._lock:
+                    req = self._pending
+                    self._pending = None
+            if req is None:
+                self.msleep(20)
+                continue
+
+            self._last_probe_ts = now
+            cand = resolver.resolve_at_point(req[0], req[1], req[2], req[3])
+            self.target_resolved.emit(cand)
+
+
 class EyeControlAppController:
     """Wires VisionWorker, InteractionStateMachine, PreviewPolicy, EventLogger, and Qt UI."""
 
@@ -111,13 +160,18 @@ class EyeControlAppController:
         self._simulate_target = False
         self._camera_active = True
         self._pointer_preview_enabled = settings.ui.show_gaze_cursor_overlay
+        self._target_detection_enabled = settings.targets.enabled
+        self._target_highlight_enabled = settings.ui.show_target_highlight_overlay
 
         self._cal_store = CalibrationStore(settings.calibration_path)
         self._estimator: Optional[GazeEstimator] = None
         self._coord_filter = CoordinateFilter(settings.filtering)
+        self._dwell_tracker = TargetDwellTracker(settings.targets)
+        self._latest_candidate: Optional[TargetCandidate] = None
 
         self._overlay = AlertOverlay(settings.ui)
         self._gaze_cursor = GazeCursorOverlay(radius_px=settings.ui.gaze_cursor_radius_px)
+        self._target_highlight = TargetHighlightOverlay()
         self._pill = StatusIndicatorPill()
         self._calibration_window = CalibrationWindow(
             config=settings.calibration,
@@ -134,9 +188,14 @@ class EyeControlAppController:
             on_exit=self.shutdown,
             show_video=show_video,
             initial_pointer_preview=self._pointer_preview_enabled,
+            initial_target_detection=self._target_detection_enabled,
+            initial_target_highlight=self._target_highlight_enabled,
             on_start_calibration=self.start_calibration,
             on_delete_calibration=self.delete_calibration,
             on_pointer_preview_changed=self.set_pointer_preview,
+            on_target_detection_changed=self.set_target_detection,
+            on_target_highlight_changed=self.set_target_highlight,
+            on_run_uia_probe=self.run_uia_probe,
         )
         self._tray = EyeControlTray(
             parent=self._diagnostics,
@@ -154,6 +213,9 @@ class EyeControlAppController:
         self._worker = VisionWorker(settings)
         self._worker.sample_ready.connect(self._on_sample)
         self._worker.fatal_error.connect(self._on_fatal_error)
+
+        self._target_worker = TargetWorker(settings)
+        self._target_worker.target_resolved.connect(self._on_target_resolved)
 
     def _load_persisted_calibration(self) -> None:
         persisted = self._cal_store.load()
@@ -180,6 +242,7 @@ class EyeControlAppController:
         if QSystemTrayIcon.isSystemTrayAvailable():
             self._tray.show()
         self._worker.start()
+        self._target_worker.start()
 
     def show_diagnostics(self) -> None:
         self._diagnostics.show()
@@ -194,6 +257,32 @@ class EyeControlAppController:
         if not enabled:
             self._gaze_cursor.hide()
 
+    def set_target_detection(self, enabled: bool) -> None:
+        self._target_detection_enabled = enabled
+        if not enabled:
+            self._latest_candidate = None
+            self._dwell_tracker.reset()
+            self._target_highlight.hide()
+            self._diagnostics.update_target_status(None, None)
+
+    def set_target_highlight(self, enabled: bool) -> None:
+        self._target_highlight_enabled = enabled
+        if not enabled:
+            self._target_highlight.hide()
+
+    def run_uia_probe(self) -> None:
+        report = run_target_capability_probe()
+        self._logger.log_status(
+            "uia_probe",
+            self._state_machine.mode,
+            f"uia={report.uia_available} surfaces={len(report.items)}",
+        )
+        self._diagnostics.show_probe_report(report)
+
+    def _on_target_resolved(self, candidate_obj: object) -> None:
+        if candidate_obj is None or isinstance(candidate_obj, TargetCandidate):
+            self._latest_candidate = candidate_obj
+
     def start_calibration(self) -> None:
         if self._state_machine.mode == AppMode.ERROR:
             return
@@ -201,7 +290,9 @@ class EyeControlAppController:
             self._worker.set_paused(False)
         self._state_machine.request_mode(AppMode.CALIBRATION)
         self._coord_filter.reset()
+        self._dwell_tracker.reset()
         self._gaze_cursor.hide()
+        self._target_highlight.hide()
         self._tray.update_state(self._state_machine.mode, self._state_machine.scroll_mode)
         self._logger.log_status("calibration_started", AppMode.CALIBRATION, "9-point calibration")
         self._calibration_window.start_session()
@@ -251,7 +342,9 @@ class EyeControlAppController:
             self._state_machine.pause()
             self._worker.set_paused(True)
             self._coord_filter.reset()
+            self._dwell_tracker.reset()
             self._gaze_cursor.hide()
+            self._target_highlight.hide()
             self._logger.log_status("paused", self._state_machine.mode, "User paused preview")
 
         self._tray.update_state(self._state_machine.mode, self._state_machine.scroll_mode)
@@ -272,6 +365,7 @@ class EyeControlAppController:
 
         if self._state_machine.mode == AppMode.CALIBRATION:
             self._gaze_cursor.hide()
+            self._target_highlight.hide()
             self._calibration_window.process_sample(sample)
             self._pill.update_status(self._state_machine.mode, self._camera_active, sample.face_detected)
             self._diagnostics.update_state(
@@ -284,6 +378,7 @@ class EyeControlAppController:
             return
 
         sample = self._apply_gaze_estimation_and_filter(sample)
+        sample = self._apply_target_resolution_and_dwell(sample)
 
         if self._simulate_target and sample.face_detected:
             sample = TrackingSample(
@@ -389,10 +484,88 @@ class EyeControlAppController:
             target_label=sample.target_label,
         )
 
+    def _apply_target_resolution_and_dwell(self, sample: TrackingSample) -> TrackingSample:
+        """Schedule UIA target lookup, advance dwell timer, and update highlight overlay."""
+        tracking_ok = (
+            sample.face_detected
+            and sample.gaze_valid
+            and sample.confidence >= self._settings.min_tracking_confidence
+            and self._state_machine.mode == AppMode.PREVIEW
+        )
+        if not self._target_detection_enabled or not tracking_ok:
+            dwell = self._dwell_tracker.update(sample.timestamp, None, tracking_ok=False)
+            self._target_highlight.hide()
+            self._diagnostics.update_target_status(None, dwell)
+            return sample
+
+        screen = QApplication.primaryScreen()
+        if screen is not None:
+            geo = screen.geometry()
+            dpr = screen.devicePixelRatio()
+            phys_x, phys_y = normalized_to_physical(
+                sample.gaze_x,
+                sample.gaze_y,
+                geo.left(),
+                geo.top(),
+                geo.width(),
+                geo.height(),
+                device_pixel_ratio=dpr,
+            )
+            self._target_worker.request_lookup(
+                phys_x,
+                phys_y,
+                int(round(geo.width() * dpr)),
+                int(round(geo.height() * dpr)),
+            )
+
+        dwell: DwellState = self._dwell_tracker.update(
+            sample.timestamp,
+            self._latest_candidate,
+            tracking_ok=True,
+        )
+        self._diagnostics.update_target_status(dwell.candidate, dwell)
+
+        show_highlight = (
+            self._target_highlight_enabled
+            and dwell.candidate is not None
+            and dwell.candidate.is_actionable
+        )
+        self._target_highlight.update_target(
+            dwell.candidate,
+            dwell_progress=dwell.progress,
+            eligible=dwell.eligible,
+            visible=show_highlight,
+        )
+
+        if not dwell.eligible or dwell.candidate is None:
+            return sample
+
+        return TrackingSample(
+            timestamp=sample.timestamp,
+            face_detected=sample.face_detected,
+            confidence=min(sample.confidence, dwell.candidate.confidence),
+            eye_blink_left=sample.eye_blink_left,
+            eye_blink_right=sample.eye_blink_right,
+            gaze_x=sample.gaze_x,
+            gaze_y=sample.gaze_y,
+            gaze_valid=sample.gaze_valid,
+            gaze_calibrated=sample.gaze_calibrated,
+            feature_vector=sample.feature_vector,
+            head_yaw_deg=sample.head_yaw_deg,
+            head_pitch_deg=sample.head_pitch_deg,
+            head_roll_deg=sample.head_roll_deg,
+            active_window_title=sample.active_window_title,
+            has_eligible_target=True,
+            target_id=dwell.candidate.target_id,
+            target_label=dwell.candidate.label,
+        )
+
     def _on_fatal_error(self, message: str) -> None:
         self._camera_active = False
         self._coord_filter.reset()
+        self._dwell_tracker.reset()
         self._gaze_cursor.hide()
+        self._target_highlight.hide()
         self._state_machine.set_error(message)
         self._logger.log_status("error", AppMode.ERROR, message)
         self._pill.update_status(AppMode.ERROR, False, False)
@@ -414,8 +587,11 @@ class EyeControlAppController:
         self._logger.log_status("shutdown", self._state_machine.mode, "Exiting EyeControl")
         self._worker.stop()
         self._worker.wait(2000)
+        self._target_worker.stop()
+        self._target_worker.wait(2000)
         self._overlay.close()
         self._gaze_cursor.close()
+        self._target_highlight.close()
         self._calibration_window.close()
         self._pill.close()
         self._tray.hide()

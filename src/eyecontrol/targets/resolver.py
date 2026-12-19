@@ -102,7 +102,8 @@ class WindowsUIABackend:
             try:
                 import comtypes
 
-                comtypes.CoInitialize()
+                # COINIT_APARTMENTTHREADED (2) matches pywinauto's STA requirement.
+                comtypes.CoInitializeEx(2)
             except Exception:
                 pass
             self._com_initialized = True
@@ -398,3 +399,4 @@ class TargetResolver:
                     best_candidate = ocr_cand
 
         return best_candidate
+

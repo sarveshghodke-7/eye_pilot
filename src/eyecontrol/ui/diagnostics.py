@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QListWidget,
     QMainWindow,
+    QMessageBox,
     QProgressBar,
     QPushButton,
     QVBoxLayout,
@@ -29,12 +30,15 @@ from eyecontrol.core.events import (
     CalibrationReport,
     GazeZone,
     ScrollMode,
+    TargetCandidate,
+    TargetProbeReport,
     TrackingSample,
 )
+from eyecontrol.targets.dwell import DwellState
 
 
 class DiagnosticsWindow(QMainWindow):
-    """Local diagnostics panel for Phase 0/1/2 verification and live signal inspection."""
+    """Local diagnostics panel for Phase 0–3 verification and live signal inspection."""
 
     def __init__(
         self,
@@ -46,9 +50,14 @@ class DiagnosticsWindow(QMainWindow):
         on_exit: Callable[[], None],
         show_video: bool = True,
         initial_pointer_preview: bool = True,
+        initial_target_detection: bool = True,
+        initial_target_highlight: bool = True,
         on_start_calibration: Optional[Callable[[], None]] = None,
         on_delete_calibration: Optional[Callable[[], None]] = None,
         on_pointer_preview_changed: Optional[Callable[[bool], None]] = None,
+        on_target_detection_changed: Optional[Callable[[bool], None]] = None,
+        on_target_highlight_changed: Optional[Callable[[bool], None]] = None,
+        on_run_uia_probe: Optional[Callable[[], None]] = None,
     ) -> None:
         super().__init__()
         self._on_toggle_pause = on_toggle_pause
@@ -58,6 +67,9 @@ class DiagnosticsWindow(QMainWindow):
         self._on_start_calibration = on_start_calibration
         self._on_delete_calibration = on_delete_calibration
         self._on_pointer_preview_changed = on_pointer_preview_changed
+        self._on_target_detection_changed = on_target_detection_changed
+        self._on_target_highlight_changed = on_target_highlight_changed
+        self._on_run_uia_probe = on_run_uia_probe
 
         self.setWindowTitle("EyeControl — Diagnostics (PREVIEW ONLY)")
         self.resize(900, 660)
@@ -117,7 +129,28 @@ class DiagnosticsWindow(QMainWindow):
         else:
             self._delete_cal_btn.setEnabled(False)
         cal_row.addWidget(self._delete_cal_btn)
+
+        self._uia_probe_btn = QPushButton("Run UIA Probe")
+        if self._on_run_uia_probe is not None:
+            self._uia_probe_btn.clicked.connect(self._on_run_uia_probe)
+        else:
+            self._uia_probe_btn.setEnabled(False)
+        cal_row.addWidget(self._uia_probe_btn)
         left_col.addLayout(cal_row)
+
+        target_row = QHBoxLayout()
+        self._target_detect_cb = QCheckBox("Live UIA target detection")
+        self._target_detect_cb.setChecked(initial_target_detection)
+        if self._on_target_detection_changed is not None:
+            self._target_detect_cb.toggled.connect(self._on_target_detection_changed)
+        target_row.addWidget(self._target_detect_cb)
+
+        self._target_highlight_cb = QCheckBox("Highlight hovered target")
+        self._target_highlight_cb.setChecked(initial_target_highlight)
+        if self._on_target_highlight_changed is not None:
+            self._target_highlight_cb.toggled.connect(self._on_target_highlight_changed)
+        target_row.addWidget(self._target_highlight_cb)
+        left_col.addLayout(target_row)
 
         btn_row = QHBoxLayout()
         self._pause_btn = QPushButton(f"Pause ({emergency_shortcut})")
@@ -144,6 +177,8 @@ class DiagnosticsWindow(QMainWindow):
         self._gaze_label = QLabel("x=0.50, y=0.50 (uncalibrated)")
         self._calibration_label = QLabel("Uncalibrated (using raw iris proxy)")
         self._calibration_label.setWordWrap(True)
+        self._target_label = QLabel("None")
+        self._target_label.setWordWrap(True)
         self._head_label = QLabel("yaw=0.0°, pitch=0.0°, roll=0.0°")
 
         self._left_blink_bar = QProgressBar()
@@ -164,6 +199,7 @@ class DiagnosticsWindow(QMainWindow):
         form.addRow("Blink Right:", self._right_blink_bar)
         form.addRow("Gaze Estimate:", self._gaze_label)
         form.addRow("Calibration:", self._calibration_label)
+        form.addRow("Hovered Target:", self._target_label)
         form.addRow("Head Pose:", self._head_label)
         form.addRow("Scroll Mode:", self._scroll_combo)
         right_col.addWidget(status_group)
@@ -236,6 +272,44 @@ class DiagnosticsWindow(QMainWindow):
             f"{status} ({report.model_name}) • mean {report.mean_error_px:.0f} px "
             f"({report.mean_error_norm:.3f}), median {report.median_error_px:.0f} px"
         )
+
+    def update_target_status(
+        self,
+        candidate: Optional[TargetCandidate],
+        dwell: Optional[DwellState],
+    ) -> None:
+        """Display the resolved desktop target, confidence, dwell status, or unsupported reason."""
+        if candidate is None:
+            self._target_label.setText("None")
+            return
+        if not candidate.is_actionable:
+            self._target_label.setText(
+                f"Ineligible ({candidate.source}, {candidate.confidence:.2f}): "
+                f"{candidate.unsupported_reason or candidate.label}"
+            )
+            return
+        pct = int(round((dwell.progress if dwell is not None else 0.0) * 100))
+        ready = "READY" if (dwell is not None and dwell.eligible) else f"dwell {pct}%"
+        self._target_label.setText(
+            f"{candidate.label} [{candidate.control_type}, {candidate.source}, "
+            f"{candidate.confidence * 100:.0f}%, {ready}]"
+        )
+
+    def show_probe_report(self, report: TargetProbeReport) -> None:
+        """Show UIA capability probe results in a clear non-blocking summary dialog."""
+        lines = [
+            f"Backend: {report.backend_name} (UIA available: {report.uia_available}, DPI aware: {report.dpi_aware})",
+            "",
+            "Probed surfaces:",
+        ]
+        for item in report.items:
+            status = "OK" if item.accessible else "UNSUPPORTED/BLOCKED"
+            lines.append(f"- {item.surface}: [{status}] {item.detail}")
+        lines.append("")
+        lines.append("Known limitations:")
+        for lim in report.limitations:
+            lines.append(f"- {lim}")
+        QMessageBox.information(self, "EyeControl — Windows UIA Capability Probe", "\n".join(lines))
 
     def update_video_frame(self, frame_bgr: Optional[np.ndarray]) -> None:
         """Render an in-memory BGR preview frame onto the diagnostics canvas."""

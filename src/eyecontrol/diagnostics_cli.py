@@ -14,6 +14,7 @@ from PySide6.QtWidgets import QApplication
 from eyecontrol.camera.source import CameraSource
 from eyecontrol.config.settings import EyeControlSettings
 from eyecontrol.gaze.calibration import CalibrationStore
+from eyecontrol.targets.probe import run_target_capability_probe
 
 
 def _pkg_version(name: str) -> str:
@@ -73,6 +74,22 @@ def collect_diagnostics(settings: EyeControlSettings) -> dict[str, Any]:
         cal_info["mean_error_px"] = persisted_cal.report.mean_error_px
         cal_info["mean_error_norm"] = persisted_cal.report.mean_error_norm
 
+    probe = run_target_capability_probe(max_children_scan=15)
+    probe_info = {
+        "uia_available": probe.uia_available,
+        "backend_name": probe.backend_name,
+        "dpi_aware": probe.dpi_aware,
+        "surfaces": [
+            {
+                "surface": item.surface,
+                "accessible": item.accessible,
+                "detail": item.detail,
+                "control_count": item.control_count,
+            }
+            for item in probe.items
+        ],
+    }
+
     return {
         "os": platform.platform(),
         "python": sys.version.split()[0],
@@ -96,6 +113,7 @@ def collect_diagnostics(settings: EyeControlSettings) -> dict[str, Any]:
             "size_bytes": model_size,
         },
         "calibration": cal_info,
+        "targets_probe": probe_info,
         "camera": camera_probe,
         "displays": screens_info,
     }
