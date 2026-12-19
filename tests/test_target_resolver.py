@@ -1,0 +1,142 @@
+"""Pure unit tests for TargetResolver layered resolution, confidence gating, DPI mapping, and probe."""
+
+from typing import Optional
+
+from eyecontrol.config.settings import TargetConfig
+from eyecontrol.core.events import TargetBounds
+from eyecontrol.targets.probe import run_target_capability_probe
+from eyecontrol.targets.resolver import (
+    OCRFallbackBackend,
+    RawTargetMatch,
+    TargetResolver,
+    normalized_to_physical,
+    physical_to_logical_bounds,
+)
+
+
+class _StubBackend:
+    def __init__(self, match: Optional[RawTargetMatch]) -> None:
+        self._match = match
+
+    def hit_test(self, phys_x: int, phys_y: int) -> Optional[RawTargetMatch]:
+        del phys_x, phys_y
+        return self._match
+
+
+def test_dpi_coordinate_conversions_preserve_bounds() -> None:
+    px, py = normalized_to_physical(
+        norm_x=0.5,
+        norm_y=0.5,
+        screen_left_px=0,
+        screen_top_px=0,
+        screen_width_px=1536,
+        screen_height_px=864,
+        device_pixel_ratio=1.25,
+    )
+    assert (px, py) == (960, 540)
+
+    logical = physical_to_logical_bounds(
+        TargetBounds(left=125, top=250, right=375, bottom=500),
+        device_pixel_ratio=1.25,
+    )
+    assert (logical.left, logical.top, logical.right, logical.bottom) == (100, 200, 300, 400)
+
+
+def test_resolver_accepts_actionable_uia_button() -> None:
+    btn = RawTargetMatch(
+        target_id="uia:100:Button:Save",
+        label="Save",
+        control_type="Button",
+        bounds=TargetBounds(100, 100, 220, 140),
+        source="uia",
+        base_confidence=0.88,
+        process_id=99999,
+    )
+    resolver = TargetResolver(
+        config=TargetConfig(min_target_confidence=0.60),
+        uia_backend=_StubBackend(btn),
+        geometry_backend=_StubBackend(None),
+        own_pid=1,
+    )
+    cand = resolver.resolve_at_point(150, 120, 1920, 1080)
+    assert cand is not None
+    assert cand.is_actionable is True
+    assert cand.label == "Save"
+    assert cand.confidence >= 0.85
+
+
+def test_resolver_rejects_oversized_container_and_empty_labels() -> None:
+    huge_pane = RawTargetMatch(
+        target_id="uia:100:Pane:Desktop",
+        label="Desktop",
+        control_type="Pane",
+        bounds=TargetBounds(0, 0, 1920, 1080),
+        source="uia",
+        base_confidence=0.80,
+        process_id=99999,
+    )
+    resolver = TargetResolver(
+        config=TargetConfig(min_target_confidence=0.60, max_area_ratio=0.55),
+        uia_backend=_StubBackend(huge_pane),
+        geometry_backend=_StubBackend(None),
+        own_pid=1,
+    )
+    cand = resolver.resolve_at_point(500, 500, 1920, 1080)
+    assert cand is not None
+    assert cand.is_actionable is False
+    assert cand.confidence < 0.60
+    assert "too large" in cand.unsupported_reason.lower()
+
+    unlabeled = RawTargetMatch(
+        target_id="uia:100:Button:noname",
+        label="",
+        control_type="Button",
+        bounds=TargetBounds(10, 10, 90, 40),
+        source="uia",
+        base_confidence=0.85,
+        process_id=99999,
+    )
+    cand2 = resolver.evaluate_match(unlabeled, 1920, 1080)
+    assert cand2.is_actionable is False
+    assert "no accessible label" in cand2.unsupported_reason.lower()
+
+
+def test_resolver_ignores_own_pid_and_keeps_ocr_low_confidence() -> None:
+    own_btn = RawTargetMatch(
+        target_id="uia:42:Button:Pause",
+        label="Pause",
+        control_type="Button",
+        bounds=TargetBounds(10, 10, 120, 45),
+        source="uia",
+        base_confidence=0.95,
+        process_id=42,
+    )
+    ocr_hit = RawTargetMatch(
+        target_id="ocr:1",
+        label="Play",
+        control_type="OCRText",
+        bounds=TargetBounds(300, 300, 380, 340),
+        source="ocr_fallback",
+        base_confidence=0.90,
+        process_id=0,
+    )
+    resolver = TargetResolver(
+        config=TargetConfig(min_target_confidence=0.60, enable_ocr_fallback=True),
+        uia_backend=_StubBackend(own_btn),
+        geometry_backend=_StubBackend(None),
+        ocr_backend=OCRFallbackBackend(_StubBackend(ocr_hit)),
+        own_pid=42,
+    )
+    cand = resolver.resolve_at_point(50, 20, 1920, 1080)
+    # OCR fallback is capped at <= 0.55 so it never auto-promotes above 0.60 threshold
+    assert cand is not None
+    assert cand.source == "ocr_fallback"
+    assert cand.confidence <= 0.55
+    assert cand.is_actionable is False
+
+
+def test_capability_probe_runs_without_crashing() -> None:
+    report = run_target_capability_probe(max_children_scan=10)
+    assert report.uia_available is True
+    assert len(report.items) >= 1
+    assert len(report.limitations) >= 3
