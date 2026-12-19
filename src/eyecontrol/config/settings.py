@@ -89,6 +89,19 @@ class FilterConfig(BaseModel):
     face_loss_hold_s: float = Field(default=0.25, ge=0.0, le=2.0)
 
 
+class TargetConfig(BaseModel):
+    """Configuration for desktop target detection, dwell selection, and highlight overlay."""
+
+    enabled: bool = Field(default=True)
+    dwell_s: float = Field(default=0.55, ge=0.1, le=3.0)
+    grace_period_s: float = Field(default=0.18, ge=0.0, le=1.0)
+    min_target_confidence: float = Field(default=0.60, ge=0.1, le=0.99)
+    probe_interval_ms: int = Field(default=120, ge=40, le=1000)
+    max_area_ratio: float = Field(default=0.55, ge=0.05, le=0.95)
+    min_control_size_px: int = Field(default=10, ge=2, le=100)
+    enable_ocr_fallback: bool = Field(default=False)
+
+
 class UIConfig(BaseModel):
     """Overlay and diagnostics UI configuration."""
 
@@ -97,6 +110,7 @@ class UIConfig(BaseModel):
     alert_rate_limit_s: float = Field(default=0.35, ge=0.0, le=5.0)
     emergency_pause_shortcut: str = Field(default="Ctrl+Alt+P")
     show_gaze_cursor_overlay: bool = Field(default=True)
+    show_target_highlight_overlay: bool = Field(default=True)
     gaze_cursor_radius_px: int = Field(default=14, ge=6, le=40)
 
 
@@ -108,6 +122,7 @@ class EyeControlSettings(BaseModel):
     zones: GazeZoneConfig = Field(default_factory=GazeZoneConfig)
     calibration: CalibrationConfig = Field(default_factory=CalibrationConfig)
     filtering: FilterConfig = Field(default_factory=FilterConfig)
+    targets: TargetConfig = Field(default_factory=TargetConfig)
     policy: ActionPolicyConfig = Field(default_factory=ActionPolicyConfig)
     ui: UIConfig = Field(default_factory=UIConfig)
     scroll_mode: ScrollMode = Field(default=ScrollMode.ZONE)

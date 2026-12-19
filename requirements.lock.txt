@@ -4,6 +4,7 @@ certifi==2026.11.20
 cffi==2.1.1
 cloudpickle==3.1.3
 colorama==0.4.6
+comtypes==1.5.0
 contourpy==1.3.2
 cycler==0.12.1
 exceptiongroup==1.3.2
@@ -32,6 +33,8 @@ PySide6_Pdf==6.12.1.140
 PySide6_WebEngine==6.12.1.140
 pytest==8.4.2
 python-dateutil==3.0.0
+pywin32==312
+pywinauto==0.6.9
 scikit-learn==1.7.2
 scipy==1.15.3
 shiboken6==6.12.1

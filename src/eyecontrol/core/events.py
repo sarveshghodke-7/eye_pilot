@@ -131,6 +131,69 @@ class CalibrationReport:
 
 
 @dataclass(frozen=True)
+class TargetBounds:
+    """Screen-space bounding rectangle in physical/logical pixels."""
+
+    left: int
+    top: int
+    right: int
+    bottom: int
+
+    @property
+    def width(self) -> int:
+        return max(0, self.right - self.left)
+
+    @property
+    def height(self) -> int:
+        return max(0, self.bottom - self.top)
+
+    @property
+    def area(self) -> int:
+        return self.width * self.height
+
+    def contains(self, x: int, y: int) -> bool:
+        return self.left <= x <= self.right and self.top <= y <= self.bottom
+
+
+@dataclass(frozen=True)
+class TargetCandidate:
+    """Resolved desktop UI candidate under gaze (never directly triggers OS actions)."""
+
+    target_id: str
+    label: str
+    control_type: str
+    bounds: TargetBounds
+    confidence: float
+    source: str  # e.g. "uia", "window_geometry", "ocr_fallback", "unsupported"
+    is_actionable: bool = True
+    process_id: int = 0
+    class_name: str = ""
+    unsupported_reason: str = ""
+
+
+@dataclass(frozen=True)
+class TargetProbeItem:
+    """One probed desktop surface entry returned by UIA capability diagnostics."""
+
+    surface: str
+    accessible: bool
+    detail: str
+    control_count: int = 0
+    bounds: Optional[TargetBounds] = None
+
+
+@dataclass(frozen=True)
+class TargetProbeReport:
+    """Diagnostic summary of Windows UI Automation support and known limitations."""
+
+    uia_available: bool
+    backend_name: str
+    dpi_aware: bool
+    items: tuple[TargetProbeItem, ...]
+    limitations: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class IntentEvent:
     """Hypothesis emitted by gesture recognizers; never directly executes OS actions."""
 
