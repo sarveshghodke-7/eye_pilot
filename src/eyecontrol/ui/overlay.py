@@ -10,7 +10,8 @@ from PySide6.QtGui import QColor, QFont, QPainter, QPaintEvent, QPen
 from PySide6.QtWidgets import QApplication, QFrame, QLabel, QVBoxLayout, QWidget
 
 from eyecontrol.config.settings import UIConfig
-from eyecontrol.core.events import AlertEvent, AppMode
+from eyecontrol.core.events import AlertEvent, AppMode, TargetCandidate
+from eyecontrol.targets.resolver import physical_to_logical_bounds
 
 
 def _apply_non_activating_overlay_flags(widget: QWidget) -> None:
@@ -235,5 +236,91 @@ class GazeCursorOverlay(QWidget):
         painter.setBrush(ring_color)
         painter.drawEllipse(center, 3, 3)
         painter.end()
+
+
+class TargetHighlightOverlay(QWidget):
+    """Non-activating, click-through bounding highlight around a hovered UI candidate."""
+
+    def __init__(self) -> None:
+        super().__init__(None)
+        self._label = ""
+        self._confidence = 0.0
+        self._progress = 0.0
+        self._eligible = False
+        self._pad = 4
+        self._header_h = 22
+        _apply_non_activating_overlay_flags(self)
+
+    def update_target(
+        self,
+        candidate: Optional[TargetCandidate],
+        dwell_progress: float = 0.0,
+        eligible: bool = False,
+        visible: bool = True,
+    ) -> None:
+        """Position and render highlight around an actionable candidate, or hide."""
+        if (
+            not visible
+            or candidate is None
+            or not candidate.is_actionable
+            or candidate.bounds.width <= 0
+            or candidate.bounds.height <= 0
+        ):
+            self.hide()
+            return
+
+        screen = QApplication.primaryScreen()
+        dpr = screen.devicePixelRatio() if screen is not None else 1.0
+        logical = physical_to_logical_bounds(candidate.bounds, device_pixel_ratio=dpr)
+
+        self._label = f"{candidate.label} ({candidate.confidence * 100:.0f}%)"
+        self._confidence = candidate.confidence
+        self._progress = max(0.0, min(1.0, dwell_progress))
+        self._eligible = eligible
+
+        x = logical.left - self._pad
+        y = max(0, logical.top - self._pad - self._header_h)
+        w = max(80, logical.width + self._pad * 2)
+        h = logical.height + self._pad * 2 + self._header_h
+        self.setGeometry(x, y, w, h)
+        if not self.isVisible():
+            self.show()
+        self.raise_()
+        self.update()
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        del event
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        accent = QColor("#34D399") if self._eligible else QColor("#38BDF8")
+        fill = QColor(accent.red(), accent.green(), accent.blue(), 36 if self._eligible else 22)
+
+        box_y = self._header_h
+        box_h = max(8, self.height() - self._header_h - 1)
+        box_w = max(8, self.width() - 1)
+
+        # Target bounding outline
+        painter.setPen(QPen(accent, 2.5 if self._eligible else 2.0))
+        painter.setBrush(fill)
+        painter.drawRoundedRect(1, box_y, box_w - 1, box_h - 1, 6, 6)
+
+        # Dwell progress bar across top of highlight box
+        if self._progress > 0.0:
+            bar_w = int(round((box_w - 4) * self._progress))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(accent)
+            painter.drawRoundedRect(2, box_y + 1, max(4, bar_w), 3, 1.5, 1.5)
+
+        # Small non-intrusive caption pill above target box
+        painter.setFont(QFont("Segoe UI", 8, QFont.Weight.DemiBold))
+        pill_w = min(box_w, max(90, len(self._label) * 7 + 16))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(15, 23, 42, 215))
+        painter.drawRoundedRect(1, 0, pill_w, self._header_h - 2, 6, 6)
+        painter.setPen(accent)
+        painter.drawText(8, 0, pill_w - 12, self._header_h - 2, Qt.AlignmentFlag.AlignVCenter, self._label)
+        painter.end()
+
 
 

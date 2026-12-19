@@ -9,12 +9,26 @@ from pathlib import Path
 
 from eyecontrol.app import EyeControlAppController
 from eyecontrol.config.settings import CalibrationConfig, EyeControlSettings
-from eyecontrol.core.events import AlertEvent, AppMode, CalibrationSample, GazeZone, ScrollMode, TrackingSample
+from eyecontrol.core.events import (
+    AlertEvent,
+    AppMode,
+    CalibrationSample,
+    GazeZone,
+    ScrollMode,
+    TargetBounds,
+    TargetCandidate,
+    TrackingSample,
+)
 from eyecontrol.gaze.calibration import generate_nine_point_targets
 from eyecontrol.gaze.estimator import GazeEstimator
 from eyecontrol.ui.calibration import CalibrationWindow
 from eyecontrol.ui.diagnostics import DiagnosticsWindow
-from eyecontrol.ui.overlay import AlertOverlay, GazeCursorOverlay, StatusIndicatorPill
+from eyecontrol.ui.overlay import (
+    AlertOverlay,
+    GazeCursorOverlay,
+    StatusIndicatorPill,
+    TargetHighlightOverlay,
+)
 
 
 @pytest.fixture(scope="module")
@@ -111,6 +125,33 @@ def test_gaze_cursor_overlay_and_calibration_window_smoke(qapp: QApplication) ->
     )
     assert len(cal_win.collector.targets) == 9
     cal_win.close()
+
+    highlight = TargetHighlightOverlay()
+    good_target = TargetCandidate(
+        target_id="uia:1:Button:Save",
+        label="Save",
+        control_type="Button",
+        bounds=TargetBounds(100, 100, 220, 145),
+        confidence=0.90,
+        source="uia",
+        is_actionable=True,
+    )
+    highlight.update_target(good_target, dwell_progress=1.0, eligible=True, visible=True)
+    assert highlight.isVisible()
+
+    # Low-confidence / non-actionable target hides highlight
+    bad_target = TargetCandidate(
+        target_id="uia:1:Pane:Bg",
+        label="Bg",
+        control_type="Pane",
+        bounds=TargetBounds(0, 0, 1920, 1080),
+        confidence=0.30,
+        source="uia",
+        is_actionable=False,
+    )
+    highlight.update_target(bad_target, dwell_progress=0.0, eligible=False, visible=True)
+    assert not highlight.isVisible()
+    highlight.close()
 
 
 def test_app_controller_applies_calibration_and_suppresses_low_conf_pointer(
