@@ -52,11 +52,13 @@ class DiagnosticsWindow(QMainWindow):
         initial_pointer_preview: bool = True,
         initial_target_detection: bool = True,
         initial_target_highlight: bool = True,
+        initial_mirror_horizontal: bool = True,
         on_start_calibration: Optional[Callable[[], None]] = None,
         on_delete_calibration: Optional[Callable[[], None]] = None,
         on_pointer_preview_changed: Optional[Callable[[bool], None]] = None,
         on_target_detection_changed: Optional[Callable[[bool], None]] = None,
         on_target_highlight_changed: Optional[Callable[[bool], None]] = None,
+        on_mirror_horizontal_changed: Optional[Callable[[bool], None]] = None,
         on_run_uia_probe: Optional[Callable[[], None]] = None,
     ) -> None:
         super().__init__()
@@ -69,6 +71,7 @@ class DiagnosticsWindow(QMainWindow):
         self._on_pointer_preview_changed = on_pointer_preview_changed
         self._on_target_detection_changed = on_target_detection_changed
         self._on_target_highlight_changed = on_target_highlight_changed
+        self._on_mirror_horizontal_changed = on_mirror_horizontal_changed
         self._on_run_uia_probe = on_run_uia_probe
 
         self.setWindowTitle("EyeControl — Diagnostics (PREVIEW ONLY)")
@@ -150,6 +153,12 @@ class DiagnosticsWindow(QMainWindow):
         if self._on_target_highlight_changed is not None:
             self._target_highlight_cb.toggled.connect(self._on_target_highlight_changed)
         target_row.addWidget(self._target_highlight_cb)
+
+        self._mirror_lr_cb = QCheckBox("Mirror L/R gaze")
+        self._mirror_lr_cb.setChecked(initial_mirror_horizontal)
+        if self._on_mirror_horizontal_changed is not None:
+            self._mirror_lr_cb.toggled.connect(self._on_mirror_horizontal_changed)
+        target_row.addWidget(self._mirror_lr_cb)
         left_col.addLayout(target_row)
 
         btn_row = QHBoxLayout()

@@ -55,12 +55,16 @@ class VisionWorker(QThread):
         self._running = True
         self._paused = False
         self._emit_debug_frame = True
+        self._mirror_horizontal = settings.camera.mirror_horizontal
 
     def set_paused(self, paused: bool) -> None:
         self._paused = paused
 
     def set_emit_debug_frame(self, enabled: bool) -> None:
         self._emit_debug_frame = enabled
+
+    def set_mirror_horizontal(self, enabled: bool) -> None:
+        self._mirror_horizontal = bool(enabled)
 
     def stop(self) -> None:
         self._running = False
@@ -71,7 +75,7 @@ class VisionWorker(QThread):
             model_path=self._settings.model_path,
             min_confidence=self._settings.min_tracking_confidence,
         )
-        extractor = FeatureExtractor()
+        extractor = FeatureExtractor(mirror_horizontal=self._mirror_horizontal)
 
         try:
             camera.open()
@@ -97,10 +101,15 @@ class VisionWorker(QThread):
                     self.msleep(10)
                     continue
 
+                extractor.mirror_horizontal = self._mirror_horizontal
                 obs = tracker.process_bgr(pkt.frame_bgr, pkt.timestamp, pkt.timestamp_ms)
                 sample = extractor.extract(obs)
                 debug_frame: Optional[np.ndarray] = (
-                    draw_debug_landmarks(pkt.frame_bgr, obs) if self._emit_debug_frame else None
+                    draw_debug_landmarks(
+                        pkt.frame_bgr, obs, mirror_horizontal=self._mirror_horizontal
+                    )
+                    if self._emit_debug_frame
+                    else None
                 )
                 self.sample_ready.emit(sample, debug_frame)
                 self.msleep(5)
@@ -190,11 +199,13 @@ class EyeControlAppController:
             initial_pointer_preview=self._pointer_preview_enabled,
             initial_target_detection=self._target_detection_enabled,
             initial_target_highlight=self._target_highlight_enabled,
+            initial_mirror_horizontal=settings.camera.mirror_horizontal,
             on_start_calibration=self.start_calibration,
             on_delete_calibration=self.delete_calibration,
             on_pointer_preview_changed=self.set_pointer_preview,
             on_target_detection_changed=self.set_target_detection,
             on_target_highlight_changed=self.set_target_highlight,
+            on_mirror_horizontal_changed=self.set_mirror_horizontal,
             on_run_uia_probe=self.run_uia_probe,
         )
         self._tray = EyeControlTray(
@@ -269,6 +280,19 @@ class EyeControlAppController:
         self._target_highlight_enabled = enabled
         if not enabled:
             self._target_highlight.hide()
+
+    def set_mirror_horizontal(self, enabled: bool) -> None:
+        self._settings.camera.mirror_horizontal = bool(enabled)
+        self._worker.set_mirror_horizontal(bool(enabled))
+        self._coord_filter.reset()
+        # Any calibration captured under the opposite horizontal orientation is invalid.
+        if self._estimator is not None:
+            self.delete_calibration()
+        self._logger.log_status(
+            "mirror_horizontal_changed",
+            self._state_machine.mode,
+            f"mirror_horizontal={bool(enabled)}",
+        )
 
     def run_uia_probe(self) -> None:
         report = run_target_capability_probe()

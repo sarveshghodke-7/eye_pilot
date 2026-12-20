@@ -19,6 +19,10 @@ class CameraConfig(BaseModel):
     height: int = Field(default=480, ge=120, le=2160)
     fps: int = Field(default=30, ge=5, le=120)
     stale_frame_timeout_s: float = Field(default=2.0, gt=0.1)
+    mirror_horizontal: bool = Field(
+        default=True,
+        description="Mirror webcam horizontal coordinates so screen left/right matches user gaze.",
+    )
 
 
 class BlinkConfig(BaseModel):
@@ -37,10 +41,10 @@ class BlinkConfig(BaseModel):
 class GazeZoneConfig(BaseModel):
     """Thresholds, dwell times, and cooldowns for gaze zones and movement scroll."""
 
-    top_zone_max_y: float = Field(default=0.25, ge=0.05, le=0.45)
-    bottom_zone_min_y: float = Field(default=0.75, ge=0.55, le=0.95)
-    left_zone_max_x: float = Field(default=0.22, ge=0.05, le=0.45)
-    right_zone_min_x: float = Field(default=0.78, ge=0.55, le=0.95)
+    top_zone_max_y: float = Field(default=0.18, ge=0.05, le=0.45)
+    bottom_zone_min_y: float = Field(default=0.82, ge=0.55, le=0.95)
+    left_zone_max_x: float = Field(default=0.18, ge=0.05, le=0.45)
+    right_zone_min_x: float = Field(default=0.82, ge=0.55, le=0.95)
     neutral_margin: float = Field(default=0.05, ge=0.0, le=0.2)
     scroll_dwell_s: float = Field(default=0.45, ge=0.1, le=3.0)
     nav_dwell_s: float = Field(default=0.60, ge=0.1, le=3.0)
@@ -75,7 +79,7 @@ class CalibrationConfig(BaseModel):
     min_samples_per_target: int = Field(default=8, ge=4, le=60)
     settle_discard_s: float = Field(default=0.18, ge=0.0, le=1.5)
     max_acceptable_mean_error_norm: float = Field(default=0.22, ge=0.05, le=0.6)
-    ridge_alpha: float = Field(default=1.5, ge=0.01, le=100.0)
+    ridge_alpha: float = Field(default=4.0, ge=0.01, le=100.0)
     max_feature_mad_z: float = Field(default=3.2, ge=1.5, le=8.0)
 
 
@@ -83,11 +87,11 @@ class FilterConfig(BaseModel):
     """One Euro-style coordinate smoothing, dead-zone, and outlier filter config."""
 
     enabled: bool = Field(default=True)
-    min_cutoff: float = Field(default=1.2, ge=0.05, le=20.0)
-    beta: float = Field(default=0.08, ge=0.0, le=5.0)
+    min_cutoff: float = Field(default=0.65, ge=0.05, le=20.0)
+    beta: float = Field(default=0.02, ge=0.0, le=5.0)
     d_cutoff: float = Field(default=1.0, ge=0.05, le=20.0)
-    dead_zone_norm: float = Field(default=0.008, ge=0.0, le=0.1)
-    max_jump_norm: float = Field(default=0.35, ge=0.05, le=1.0)
+    dead_zone_norm: float = Field(default=0.015, ge=0.0, le=0.1)
+    max_jump_norm: float = Field(default=0.30, ge=0.05, le=1.0)
     face_loss_hold_s: float = Field(default=0.25, ge=0.0, le=2.0)
 
 

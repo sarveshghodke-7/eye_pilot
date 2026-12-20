@@ -31,12 +31,8 @@ def _tracking_sample(
         iris_y,
         iris_x,
         iris_y,
-        0.35,
-        0.35,
         0.0,
         0.0,
-        0.0,
-        0.3,
     )
     assert len(vec) == len(FEATURE_NAMES)
     return TrackingSample(

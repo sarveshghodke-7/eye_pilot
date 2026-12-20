@@ -18,7 +18,7 @@ def _make_synthetic_dataset(noise: float = 0.004, seed: int = 42) -> tuple[list[
             # Clean monotonic mapping from screen target to iris features + slight nonlinearity
             ix = 0.30 + 0.40 * t.norm_x + 0.03 * (t.norm_x - 0.5) ** 2 + float(rng.normal(0, noise))
             iy = 0.32 + 0.36 * t.norm_y + float(rng.normal(0, noise))
-            feat = (ix, iy, ix, iy, ix, iy, 0.35, 0.35, 0.0, 0.0, 0.0, 0.30)
+            feat = (ix, iy, ix, iy, ix, iy, 0.0, 0.0)
             samples.append(
                 CalibrationSample(
                     target_index=t.index,
@@ -51,12 +51,18 @@ def test_gaze_estimator_fits_and_reports_held_out_accuracy() -> None:
     # Round-trip JSON payload preserves predictions identically
     payload = est.to_payload()
     restored = GazeEstimator.from_payload(payload, report=report)
-    probe_feat = (0.30 + 0.40 * 0.5, 0.32 + 0.36 * 0.5, 0.5, 0.5, 0.5, 0.5, 0.35, 0.35, 0.0, 0.0, 0.0, 0.30)
+    probe_feat = (0.30 + 0.40 * 0.5, 0.32 + 0.36 * 0.5, 0.5, 0.5, 0.5, 0.5, 0.0, 0.0)
     p1 = est.predict(probe_feat)
     p2 = restored.predict(probe_feat)
     assert p1 is not None and p2 is not None
     assert p1[0] == pytest.approx(p2[0], abs=1e-6)
     assert p1[1] == pytest.approx(p2[1], abs=1e-6)
+
+    # Large head tilt after calibration does not explode cursor or hide it below 0.55 confidence
+    tilted_feat = (0.30 + 0.40 * 0.5, 0.32 + 0.36 * 0.5, 0.5, 0.5, 0.5, 0.5, 0.25, -0.25)
+    p3 = est.predict(tilted_feat, base_confidence=0.85)
+    assert p3 is not None
+    assert p3[2] >= 0.55
 
 
 def test_gaze_estimator_rejects_poor_or_random_calibration() -> None:
@@ -65,7 +71,7 @@ def test_gaze_estimator_rejects_poor_or_random_calibration() -> None:
     bad_samples: list[CalibrationSample] = []
     for t in targets:
         for i in range(10):
-            feat = tuple(float(rng.uniform(0.0, 1.0)) for _ in range(12))
+            feat = tuple(float(rng.uniform(0.0, 1.0)) for _ in range(8))
             bad_samples.append(
                 CalibrationSample(
                     target_index=t.index,

@@ -208,11 +208,19 @@ class GazeCursorOverlay(QWidget):
             return
 
         geo = screen.geometry()
-        cx = geo.left() + int(round(max(0.0, min(1.0, norm_x)) * geo.width()))
-        cy = geo.top() + int(round(max(0.0, min(1.0, norm_y)) * geo.height()))
+        half_w = self.width() // 2
+        half_h = self.height() // 2
+        cx = geo.left() + int(round(max(0.0, min(1.0, norm_x)) * max(1, geo.width() - 1)))
+        cy = geo.top() + int(round(max(0.0, min(1.0, norm_y)) * max(1, geo.height() - 1)))
+        min_x = geo.left() + half_w
+        max_x = max(min_x, geo.right() - half_w)
+        min_y = geo.top() + half_h
+        max_y = max(min_y, geo.bottom() - half_h)
+        cx = max(min_x, min(max_x, cx))
+        cy = max(min_y, min(max_y, cy))
         self._calibrated = calibrated
         self._confidence = confidence
-        self.move(cx - self.width() // 2, cy - self.height() // 2)
+        self.move(cx - half_w, cy - half_h)
         if not self.isVisible():
             self.show()
         self.raise_()

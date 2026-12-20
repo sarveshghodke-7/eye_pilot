@@ -179,7 +179,7 @@ def test_app_controller_applies_calibration_and_suppresses_low_conf_pointer(
                     target_index=t.index,
                     target_x=t.norm_x,
                     target_y=t.norm_y,
-                    features=(ix, iy, ix, iy, ix, iy, 0.35, 0.35, 0.0, 0.0, 0.0, 0.3),
+                    features=(ix, iy, ix, iy, ix, iy, 0.0, 0.0),
                     timestamp=float(i),
                     confidence=0.9,
                 )
@@ -200,7 +200,7 @@ def test_app_controller_applies_calibration_and_suppresses_low_conf_pointer(
         gaze_x=0.5,
         gaze_y=0.5,
         gaze_valid=True,
-        feature_vector=(0.65, 0.65, 0.65, 0.65, 0.65, 0.65, 0.35, 0.35, 0.0, 0.0, 0.0, 0.3),
+        feature_vector=(0.65, 0.65, 0.65, 0.65, 0.65, 0.65, 0.0, 0.0),
     )
     out = controller._apply_gaze_estimation_and_filter(hi)
     assert out.gaze_calibrated is True

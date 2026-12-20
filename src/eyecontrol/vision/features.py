@@ -27,8 +27,12 @@ RIGHT_IRIS_INDICES = _unique_indices(vision.FaceLandmarksConnections.FACE_LANDMA
 LEFT_EYE_INDICES = _unique_indices(vision.FaceLandmarksConnections.FACE_LANDMARKS_LEFT_EYE)
 RIGHT_EYE_INDICES = _unique_indices(vision.FaceLandmarksConnections.FACE_LANDMARKS_RIGHT_EYE)
 
+# Rigid horizontal eye corner indices verified from MediaPipe FACE_LANDMARKS_LEFT_EYE / RIGHT_EYE.
+LEFT_EYE_CORNERS = (362, 263)   # (inner, outer)
+RIGHT_EYE_CORNERS = (33, 133)   # (outer, inner)
 
-FEATURE_SCHEMA_VERSION = 1
+
+FEATURE_SCHEMA_VERSION = 2
 FEATURE_NAMES: tuple[str, ...] = (
     "left_iris_x",
     "left_iris_y",
@@ -36,12 +40,8 @@ FEATURE_NAMES: tuple[str, ...] = (
     "right_iris_y",
     "avg_iris_x",
     "avg_iris_y",
-    "eye_aspect_left",
-    "eye_aspect_right",
     "head_yaw_rad",
     "head_pitch_rad",
-    "head_roll_rad",
-    "inter_ocular_dist",
 )
 
 
@@ -57,14 +57,45 @@ def _eye_metrics(
     landmarks: list[object],
     eye_indices: tuple[int, ...],
     iris_indices: tuple[int, ...],
+    corner_indices: tuple[int, int],
     mirror_horizontal: bool = True,
-) -> Optional[tuple[float, float, float, tuple[float, float]]]:
-    """Return (iris_rx, iris_ry, aspect_ratio, eye_center_xy) normalized to the eye contour."""
+) -> Optional[tuple[float, float]]:
+    """Return (iris_rx, iris_ry) projected onto the rigid eye-corner coordinate frame.
+
+    Using rigid eye corners instead of eyelid bounding boxes prevents eyelid blinking/squint
+    from distorting vertical gaze and automatically compensates slight head roll.
+    """
     if not eye_indices or max(eye_indices) >= len(landmarks):
         return None
     iris_center = _mean_xy(landmarks, iris_indices)
     if iris_center is None:
         return None
+
+    c_left_idx, c_right_idx = corner_indices
+    if max(c_left_idx, c_right_idx) < len(landmarks):
+        p0 = landmarks[c_left_idx]
+        p1 = landmarks[c_right_idx]
+        x0, y0 = float(p0.x), float(p0.y)  # type: ignore[attr-defined]
+        x1, y1 = float(p1.x), float(p1.y)  # type: ignore[attr-defined]
+        if x0 > x1:
+            x0, y0, x1, y1 = x1, y1, x0, y0
+        dx, dy = x1 - x0, y1 - y0
+        eye_width = math.hypot(dx, dy)
+        if eye_width >= 1e-4:
+            ux, uy = dx / eye_width, dy / eye_width
+            # Perpendicular downward vector in image coordinates (y grows downward)
+            vx, vy = -uy, ux
+            if vy < 0:
+                vx, vy = -vx, -vy
+            mid_x, mid_y = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+            off_x = iris_center[0] - mid_x
+            off_y = iris_center[1] - mid_y
+            rx = max(0.0, min(1.0, 0.5 + (off_x * ux + off_y * uy) / eye_width))
+            if mirror_horizontal:
+                rx = 1.0 - rx
+            # Vertical iris travel is roughly +/- 0.25 of eye width; scale cleanly around 0.5
+            ry = max(0.0, min(1.0, 0.5 + ((off_x * vx + off_y * vy) / eye_width) * 2.0))
+            return (rx, ry)
 
     eye_xs = [float(landmarks[i].x) for i in eye_indices]  # type: ignore[attr-defined]
     eye_ys = [float(landmarks[i].y) for i in eye_indices]  # type: ignore[attr-defined]
@@ -79,9 +110,7 @@ def _eye_metrics(
     if mirror_horizontal:
         rx = 1.0 - rx
     ry = max(0.0, min(1.0, (iris_center[1] - min_y) / span_y))
-    aspect = span_y / span_x
-    center = ((min_x + max_x) / 2.0, (min_y + max_y) / 2.0)
-    return (rx, ry, aspect, center)
+    return (rx, ry)
 
 
 def _head_euler_deg(matrix: Optional[np.ndarray]) -> tuple[float, float, float]:
@@ -133,6 +162,14 @@ class FeatureExtractor:
         self._mirror_horizontal = mirror_horizontal
         self._include_window_title = include_window_title
 
+    @property
+    def mirror_horizontal(self) -> bool:
+        return self._mirror_horizontal
+
+    @mirror_horizontal.setter
+    def mirror_horizontal(self, value: bool) -> None:
+        self._mirror_horizontal = bool(value)
+
     def extract(self, obs: FaceObservation) -> TrackingSample:
         """Convert one FaceObservation into a TrackingSample."""
         if not obs.face_detected or not obs.landmarks:
@@ -150,8 +187,20 @@ class FeatureExtractor:
         blink_left = float(obs.blendshapes.get("eyeBlinkLeft", 0.0))
         blink_right = float(obs.blendshapes.get("eyeBlinkRight", 0.0))
 
-        left_m = _eye_metrics(obs.landmarks, LEFT_EYE_INDICES, LEFT_IRIS_INDICES, self._mirror_horizontal)
-        right_m = _eye_metrics(obs.landmarks, RIGHT_EYE_INDICES, RIGHT_IRIS_INDICES, self._mirror_horizontal)
+        left_m = _eye_metrics(
+            obs.landmarks,
+            LEFT_EYE_INDICES,
+            LEFT_IRIS_INDICES,
+            LEFT_EYE_CORNERS,
+            self._mirror_horizontal,
+        )
+        right_m = _eye_metrics(
+            obs.landmarks,
+            RIGHT_EYE_INDICES,
+            RIGHT_IRIS_INDICES,
+            RIGHT_EYE_CORNERS,
+            self._mirror_horizontal,
+        )
 
         yaw_deg, pitch_deg, roll_deg = _head_euler_deg(obs.transformation_matrix)
         active_title = _active_window_title_windows() if self._include_window_title else ""
@@ -160,12 +209,8 @@ class FeatureExtractor:
         if valid_eyes:
             avg_x = sum(m[0] for m in valid_eyes) / len(valid_eyes)
             avg_y = sum(m[1] for m in valid_eyes) / len(valid_eyes)
-            lx, ly, la = (left_m[0], left_m[1], left_m[2]) if left_m is not None else (avg_x, avg_y, valid_eyes[0][2])
-            rx, ry, ra = (right_m[0], right_m[1], right_m[2]) if right_m is not None else (avg_x, avg_y, valid_eyes[0][2])
-            if left_m is not None and right_m is not None:
-                iod = math.hypot(left_m[3][0] - right_m[3][0], left_m[3][1] - right_m[3][1])
-            else:
-                iod = 0.0
+            lx, ly = left_m if left_m is not None else (avg_x, avg_y)
+            rx, ry = right_m if right_m is not None else (avg_x, avg_y)
 
             feature_vector: tuple[float, ...] = (
                 lx,
@@ -174,17 +219,13 @@ class FeatureExtractor:
                 ry,
                 avg_x,
                 avg_y,
-                la,
-                ra,
                 math.radians(yaw_deg),
                 math.radians(pitch_deg),
-                math.radians(roll_deg),
-                iod,
             )
 
-            # Uncalibrated center-gain proxy used before Phase 2 calibration is present.
-            gaze_x = max(0.0, min(1.0, 0.5 + (avg_x - 0.5) * 2.2))
-            gaze_y = max(0.0, min(1.0, 0.5 + (avg_y - 0.5) * 2.5))
+            # Uncalibrated gentle proxy used before Phase 2 calibration is completed.
+            gaze_x = max(0.0, min(1.0, 0.5 + (avg_x - 0.5) * 1.5))
+            gaze_y = max(0.0, min(1.0, 0.5 + (avg_y - 0.45) * 1.6))
             gaze_valid = max(blink_left, blink_right) < 0.45
             confidence = 0.85 if len(valid_eyes) == 2 else 0.70
         else:
@@ -211,21 +252,25 @@ class FeatureExtractor:
         )
 
 
-def draw_debug_landmarks(frame_bgr: np.ndarray, obs: FaceObservation) -> np.ndarray:
+def draw_debug_landmarks(
+    frame_bgr: np.ndarray,
+    obs: FaceObservation,
+    mirror_horizontal: bool = True,
+) -> np.ndarray:
     """Draw eye contours and iris points onto a copy of the frame for local diagnostics UI."""
     canvas = frame_bgr.copy()
-    if not obs.face_detected or not obs.landmarks:
-        return canvas
+    if obs.face_detected and obs.landmarks:
+        h, w = canvas.shape[:2]
+        for idx in LEFT_EYE_INDICES + RIGHT_EYE_INDICES:
+            if idx < len(obs.landmarks):
+                pt = obs.landmarks[idx]
+                cv2.circle(canvas, (int(pt.x * w), int(pt.y * h)), 1, (56, 189, 248), -1)
 
-    h, w = canvas.shape[:2]
-    for idx in LEFT_EYE_INDICES + RIGHT_EYE_INDICES:
-        if idx < len(obs.landmarks):
-            pt = obs.landmarks[idx]
-            cv2.circle(canvas, (int(pt.x * w), int(pt.y * h)), 1, (56, 189, 248), -1)
-
-    for idx in LEFT_IRIS_INDICES + RIGHT_IRIS_INDICES:
-        if idx < len(obs.landmarks):
-            pt = obs.landmarks[idx]
-            cv2.circle(canvas, (int(pt.x * w), int(pt.y * h)), 2, (52, 211, 153), -1)
+        for idx in LEFT_IRIS_INDICES + RIGHT_IRIS_INDICES:
+            if idx < len(obs.landmarks):
+                pt = obs.landmarks[idx]
+                cv2.circle(canvas, (int(pt.x * w), int(pt.y * h)), 2, (52, 211, 153), -1)
+    if mirror_horizontal:
+        canvas = cv2.flip(canvas, 1)
     return canvas
 

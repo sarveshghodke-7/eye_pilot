@@ -9,8 +9,10 @@ import pytest
 from eyecontrol.vision.face_tracker import FaceObservation, FaceTracker, FaceTrackerError
 from eyecontrol.vision.features import (
     FEATURE_NAMES,
+    LEFT_EYE_CORNERS,
     LEFT_EYE_INDICES,
     LEFT_IRIS_INDICES,
+    RIGHT_EYE_CORNERS,
     RIGHT_EYE_INDICES,
     RIGHT_IRIS_INDICES,
     FeatureExtractor,
@@ -26,15 +28,19 @@ class _Pt:
 
 def _synthetic_landmarks(iris_x_ratio: float = 0.5, iris_y_ratio: float = 0.5) -> list[_Pt]:
     pts = [_Pt(0.5, 0.5) for _ in range(478)]
-    # Left eye box [0.6..0.7] x [0.4..0.5]
+    # Left eye box [0.6..0.7] x [0.4..0.5], corners horizontally at outer/inner midline y=0.45
     for i, idx in enumerate(LEFT_EYE_INDICES):
         pts[idx] = _Pt(0.6 if i % 2 == 0 else 0.7, 0.4 if i < len(LEFT_EYE_INDICES) // 2 else 0.5)
+    pts[LEFT_EYE_CORNERS[0]] = _Pt(0.6, 0.45)
+    pts[LEFT_EYE_CORNERS[1]] = _Pt(0.7, 0.45)
     for idx in LEFT_IRIS_INDICES:
         pts[idx] = _Pt(0.6 + 0.1 * iris_x_ratio, 0.4 + 0.1 * iris_y_ratio)
 
-    # Right eye box [0.3..0.4] x [0.4..0.5]
+    # Right eye box [0.3..0.4] x [0.4..0.5], corners horizontally at outer/inner midline y=0.45
     for i, idx in enumerate(RIGHT_EYE_INDICES):
         pts[idx] = _Pt(0.3 if i % 2 == 0 else 0.4, 0.4 if i < len(RIGHT_EYE_INDICES) // 2 else 0.5)
+    pts[RIGHT_EYE_CORNERS[0]] = _Pt(0.3, 0.45)
+    pts[RIGHT_EYE_CORNERS[1]] = _Pt(0.4, 0.45)
     for idx in RIGHT_IRIS_INDICES:
         pts[idx] = _Pt(0.3 + 0.1 * iris_x_ratio, 0.4 + 0.1 * iris_y_ratio)
     return pts
@@ -62,9 +68,9 @@ def test_feature_extractor_extracts_blink_and_suppresses_gaze_during_blink() -> 
     assert sample_open.gaze_valid
     assert sample_open.eye_blink_left == pytest.approx(0.05)
     assert sample_open.eye_blink_right == pytest.approx(0.07)
-    assert sample_open.gaze_y < 0.25  # Looking up
+    assert sample_open.gaze_y < 0.40  # Looking up
     assert len(sample_open.feature_vector) == len(FEATURE_NAMES)
-    assert sample_open.feature_vector[-1] == pytest.approx(0.30)  # inter-ocular distance (0.65 - 0.35)
+    assert sample_open.feature_vector[6] == pytest.approx(0.0)  # head_yaw_rad
     assert sample_open.gaze_calibrated is False
 
     obs_closed = FaceObservation(
@@ -81,4 +87,17 @@ def test_face_tracker_raises_actionable_error_when_model_missing(tmp_path: Path)
     tracker = FaceTracker(model_path=tmp_path / "missing.task")
     with pytest.raises(FaceTrackerError, match="download-model"):
         tracker.open()
+
+
+def test_feature_extractor_mirror_horizontal_flips_lr() -> None:
+    obs = FaceObservation(
+        timestamp=1.0,
+        face_detected=True,
+        landmarks=_synthetic_landmarks(iris_x_ratio=0.75, iris_y_ratio=0.5),
+        blendshapes={"eyeBlinkLeft": 0.05, "eyeBlinkRight": 0.05},
+    )
+    mirrored = FeatureExtractor(mirror_horizontal=True, include_window_title=False).extract(obs)
+    unmirrored = FeatureExtractor(mirror_horizontal=False, include_window_title=False).extract(obs)
+    assert mirrored.gaze_x < 0.5
+    assert unmirrored.gaze_x > 0.5
 

@@ -20,7 +20,35 @@ from eyecontrol.core.events import (
 )
 
 
-def _make_pipeline(degree: int, alpha: float) -> Pipeline:
+def _fit_floored_pipeline(
+    x_sub: np.ndarray,
+    y: np.ndarray,
+    degree: int,
+    alpha: float,
+    min_scale: np.ndarray,
+) -> Pipeline:
+    """Fit StandardScaler (with minimum scale floor) -> [Poly] -> Ridge pipeline."""
+    scaler = StandardScaler()
+    scaler.fit(x_sub)
+    scaler.scale_ = np.maximum(scaler.scale_, min_scale)
+    scaler.var_ = scaler.scale_ ** 2
+
+    x_scaled = scaler.transform(x_sub)
+    steps: list[tuple[str, Any]] = [("scaler", scaler)]
+    if degree > 1:
+        poly = PolynomialFeatures(degree=degree, include_bias=False)
+        x_feat = poly.fit_transform(x_scaled)
+        steps.append(("poly", poly))
+    else:
+        x_feat = x_scaled
+
+    ridge = Ridge(alpha=alpha)
+    ridge.fit(x_feat, y)
+    steps.append(("ridge", ridge))
+    return Pipeline(steps)
+
+
+def _make_empty_pipeline(degree: int, alpha: float) -> Pipeline:
     steps: list[tuple[str, Any]] = [("scaler", StandardScaler())]
     if degree > 1:
         steps.append(("poly", PolynomialFeatures(degree=degree, include_bias=False)))
@@ -33,12 +61,14 @@ class GazeEstimator:
 
     def __init__(
         self,
-        degree: int = 2,
-        alpha: float = 1.5,
+        degree: int = 1,
+        alpha: float = 4.0,
+        feature_count: int = 6,
         report: Optional[CalibrationReport] = None,
     ) -> None:
         self._degree = degree
         self._alpha = alpha
+        self._feature_count = feature_count
         self._pipeline: Optional[Pipeline] = None
         self._report = report
 
@@ -87,23 +117,34 @@ class GazeEstimator:
         y = np.asarray([[s.target_x, s.target_y] for s in samples], dtype=np.float64)
         groups = np.asarray([s.target_index for s in samples], dtype=np.int64)
 
-        candidates = [
-            ("linear_ridge", 1, cfg.ridge_alpha),
-            ("polynomial_ridge_deg2", 2, cfg.ridge_alpha),
+        n_cols = x.shape[1]
+        iris_cols = min(6, n_cols)
+        candidates: list[tuple[str, int, float, int]] = [
+            ("iris_linear_ridge", 1, cfg.ridge_alpha, iris_cols),
+            ("iris_poly2_ridge", 2, cfg.ridge_alpha, iris_cols),
         ]
+        if n_cols > iris_cols:
+            candidates.append(("iris_head_linear_ridge", 1, max(cfg.ridge_alpha, 5.0), n_cols))
 
         logo = LeaveOneGroupOut()
-        best_name = "linear_ridge"
+        best_name = "iris_linear_ridge"
         best_deg = 1
+        best_alpha = cfg.ridge_alpha
+        best_cols = iris_cols
         best_preds: Optional[np.ndarray] = None
         best_mean_err = float("inf")
 
-        for name, deg, alpha in candidates:
+        for name, deg, alpha, cols in candidates:
+            x_sub = x[:, :cols]
+            min_scale = np.full(cols, 0.025, dtype=np.float64)
+            if cols > iris_cols:
+                # Prevent tiny calibration head-pose variance from exploding weights.
+                min_scale[iris_cols:] = 0.15
+
             preds = np.zeros_like(y)
-            for train_idx, test_idx in logo.split(x, y, groups):
-                pipe = _make_pipeline(deg, alpha)
-                pipe.fit(x[train_idx], y[train_idx])
-                preds[test_idx] = pipe.predict(x[test_idx])
+            for train_idx, test_idx in logo.split(x_sub, y, groups):
+                pipe = _fit_floored_pipeline(x_sub[train_idx], y[train_idx], deg, alpha, min_scale)
+                preds[test_idx] = pipe.predict(x_sub[test_idx])
 
             clipped = np.clip(preds, 0.0, 1.0)
             errs = np.linalg.norm(clipped - y, axis=1)
@@ -112,6 +153,8 @@ class GazeEstimator:
                 best_mean_err = mean_err
                 best_name = name
                 best_deg = deg
+                best_alpha = alpha
+                best_cols = cols
                 best_preds = clipped
 
         assert best_preds is not None
@@ -176,9 +219,13 @@ class GazeEstimator:
         if not quality_passed:
             return (None, report)
 
-        final_pipe = _make_pipeline(best_deg, cfg.ridge_alpha)
-        final_pipe.fit(x, y)
-        est = cls(degree=best_deg, alpha=cfg.ridge_alpha, report=report)
+        x_best = x[:, :best_cols]
+        min_scale_best = np.full(best_cols, 0.025, dtype=np.float64)
+        if best_cols > iris_cols:
+            min_scale_best[iris_cols:] = 0.15
+
+        final_pipe = _fit_floored_pipeline(x_best, y, best_deg, best_alpha, min_scale_best)
+        est = cls(degree=best_deg, alpha=best_alpha, feature_count=best_cols, report=report)
         est._pipeline = final_pipe
         return (est, report)
 
@@ -188,20 +235,21 @@ class GazeEstimator:
         base_confidence: float = 0.85,
     ) -> Optional[tuple[float, float, float]]:
         """Predict (norm_x, norm_y, confidence) or return None if unfit/invalid input."""
-        if self._pipeline is None or not feature_vector:
+        if self._pipeline is None or len(feature_vector) < self._feature_count:
             return None
-        if not all(math.isfinite(v) for v in feature_vector):
+        sub_vec = feature_vector[: self._feature_count]
+        if not all(math.isfinite(v) for v in sub_vec):
             return None
 
-        arr = np.asarray([feature_vector], dtype=np.float64)
+        arr = np.asarray([sub_vec], dtype=np.float64)
         pred = self._pipeline.predict(arr)[0]
         raw_x, raw_y = float(pred[0]), float(pred[1])
         if not (math.isfinite(raw_x) and math.isfinite(raw_y)):
             return None
 
-        # Penalize confidence when predicting far outside [0, 1] display bounds.
+        # Softly decay confidence on border clamping without hiding the preview cursor.
         overshoot = max(0.0, -raw_x, raw_x - 1.0, -raw_y, raw_y - 1.0)
-        conf = max(0.0, min(1.0, base_confidence * max(0.2, 1.0 - overshoot * 1.5)))
+        conf = max(0.0, min(1.0, base_confidence * max(0.65, 1.0 - overshoot * 0.4)))
         clamped_x = max(0.0, min(1.0, raw_x))
         clamped_y = max(0.0, min(1.0, raw_y))
         return (clamped_x, clamped_y, conf)
@@ -215,6 +263,7 @@ class GazeEstimator:
         return {
             "degree": self._degree,
             "alpha": self._alpha,
+            "feature_count": self._feature_count,
             "n_features_in": int(scaler.n_features_in_),
             "scaler_mean": scaler.mean_.tolist(),
             "scaler_scale": scaler.scale_.tolist(),
@@ -232,8 +281,9 @@ class GazeEstimator:
         degree = int(payload["degree"])
         alpha = float(payload["alpha"])
         n_features = int(payload["n_features_in"])
+        feature_count = int(payload.get("feature_count", n_features))
 
-        pipe = _make_pipeline(degree, alpha)
+        pipe = _make_empty_pipeline(degree, alpha)
         scaler: StandardScaler = pipe.named_steps["scaler"]
         scaler.mean_ = np.asarray(payload["scaler_mean"], dtype=np.float64)
         scaler.scale_ = np.asarray(payload["scaler_scale"], dtype=np.float64)
@@ -250,6 +300,6 @@ class GazeEstimator:
         ridge.intercept_ = np.asarray(payload["ridge_intercept"], dtype=np.float64)
         ridge.n_features_in_ = ridge.coef_.shape[1]
 
-        est = cls(degree=degree, alpha=alpha, report=report)
+        est = cls(degree=degree, alpha=alpha, feature_count=feature_count, report=report)
         est._pipeline = pipe
         return est
