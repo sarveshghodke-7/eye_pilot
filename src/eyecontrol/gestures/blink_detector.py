@@ -28,6 +28,7 @@ class BlinkDetector:
         self._cfg = config or BlinkConfig()
         self._state = _EyeClosureState.OPEN
         self._closed_started_at: Optional[float] = None
+        self._peak_closed_score: float = 0.0
         self._pending_single: Optional[BlinkEvent] = None
         self._cooldown_until: float = 0.0
         self._suppress_motion_until: float = 0.0
@@ -54,6 +55,7 @@ class BlinkDetector:
         """Clear all transient blink state (e.g. on face loss or pause)."""
         self._state = _EyeClosureState.OPEN
         self._closed_started_at = None
+        self._peak_closed_score = 0.0
         self._pending_single = None
         self._suppress_motion_until = 0.0
 
@@ -96,13 +98,18 @@ class BlinkDetector:
                     return emitted_pending
                 self._state = _EyeClosureState.CLOSED
                 self._closed_started_at = timestamp
+                self._peak_closed_score = closed_score
             return emitted_pending
+
+        self._peak_closed_score = max(self._peak_closed_score, closed_score)
 
         # Currently CLOSED: wait for eyes to return to open state.
         if open_score <= self._cfg.open_threshold:
             started_at = self._closed_started_at
+            peak_score = self._peak_closed_score
             self._state = _EyeClosureState.OPEN
             self._closed_started_at = None
+            self._peak_closed_score = 0.0
 
             if started_at is None:
                 return emitted_pending
@@ -112,7 +119,7 @@ class BlinkDetector:
                 # Too short (noise) or too long (resting/drowsy closure) -> ignore.
                 return emitted_pending
 
-            confidence = min(1.0, max(0.5, (closed_score + 1.0) / 2.0))
+            confidence = min(1.0, max(0.5, (peak_score + 1.0) / 2.0))
             duration_ms = duration_s * 1000.0
 
             if self._pending_single is not None:
