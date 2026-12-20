@@ -414,6 +414,10 @@ class EyeControlAppController:
                 self._logger.log_alert(alert, self._state_machine.mode)
 
         self._pill.update_status(self._state_machine.mode, self._camera_active, sample.face_detected)
+        self._diagnostics.update_intent_summary(
+            self._state_machine.intent_counts,
+            self._state_machine.pending_nav_label,
+        )
         self._diagnostics.update_state(
             self._state_machine.mode,
             self._state_machine.scroll_mode,

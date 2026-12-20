@@ -179,6 +179,8 @@ class DiagnosticsWindow(QMainWindow):
         self._calibration_label.setWordWrap(True)
         self._target_label = QLabel("None")
         self._target_label.setWordWrap(True)
+        self._intent_stats_label = QLabel("No intents yet")
+        self._intent_stats_label.setWordWrap(True)
         self._head_label = QLabel("yaw=0.0°, pitch=0.0°, roll=0.0°")
 
         self._left_blink_bar = QProgressBar()
@@ -200,6 +202,7 @@ class DiagnosticsWindow(QMainWindow):
         form.addRow("Gaze Estimate:", self._gaze_label)
         form.addRow("Calibration:", self._calibration_label)
         form.addRow("Hovered Target:", self._target_label)
+        form.addRow("Intent Summary:", self._intent_stats_label)
         form.addRow("Head Pose:", self._head_label)
         form.addRow("Scroll Mode:", self._scroll_combo)
         right_col.addWidget(status_group)
@@ -294,6 +297,31 @@ class DiagnosticsWindow(QMainWindow):
             f"{candidate.label} [{candidate.control_type}, {candidate.source}, "
             f"{candidate.confidence * 100:.0f}%, {ready}]"
         )
+
+    def update_intent_summary(
+        self,
+        counts: dict[str, int],
+        pending_nav_label: Optional[str] = None,
+    ) -> None:
+        """Display session intent counters and any pending directional confirmation."""
+        summary_parts: list[str] = []
+        if pending_nav_label:
+            summary_parts.append(f"Pending confirm: {pending_nav_label} (blink once)")
+        if counts:
+            ordered = (
+                ("OPEN_CANDIDATE", "Open"),
+                ("CLOSE_CANDIDATE", "Close"),
+                ("CONFIRM_CANDIDATE", "NavConfirm"),
+                ("SCROLL_UP_CANDIDATE", "ScrollUp"),
+                ("SCROLL_DOWN_CANDIDATE", "ScrollDown"),
+                ("SWITCH_PREVIOUS_CANDIDATE", "Prev"),
+                ("SWITCH_NEXT_CANDIDATE", "Next"),
+                ("BLINK", "Blink"),
+            )
+            counters = [f"{label}:{counts[key]}" for key, label in ordered if counts.get(key, 0) > 0]
+            if counters:
+                summary_parts.append(" | ".join(counters))
+        self._intent_stats_label.setText(" — ".join(summary_parts) if summary_parts else "No intents yet")
 
     def show_probe_report(self, report: TargetProbeReport) -> None:
         """Show UIA capability probe results in a clear non-blocking summary dialog."""

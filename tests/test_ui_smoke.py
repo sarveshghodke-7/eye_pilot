@@ -106,6 +106,9 @@ def test_diagnostics_window_updates_telemetry_and_alerts(qapp: QApplication) -> 
         )
     )
     assert win._alert_list.count() == 1
+    win.update_intent_summary({"OPEN_CANDIDATE": 2, "BLINK": 1}, pending_nav_label="Switch Next")
+    assert "Switch Next" in win._intent_stats_label.text()
+    assert "Open:2" in win._intent_stats_label.text()
     win.close()
 
 
