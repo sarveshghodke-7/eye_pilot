@@ -30,6 +30,7 @@ class BlinkDetector:
         self._closed_started_at: Optional[float] = None
         self._pending_single: Optional[BlinkEvent] = None
         self._cooldown_until: float = 0.0
+        self._suppress_motion_until: float = 0.0
 
     @property
     def is_closed(self) -> bool:
@@ -41,11 +42,20 @@ class BlinkDetector:
         """Return whether a first blink is waiting for double-blink disambiguation."""
         return self._pending_single is not None
 
+    def is_motion_suppressed(self, timestamp: float) -> bool:
+        """Return True while blinking, resolving double-blink ambiguity, or recovering."""
+        return (
+            self._state == _EyeClosureState.CLOSED
+            or self._pending_single is not None
+            or timestamp < self._suppress_motion_until
+        )
+
     def reset(self) -> None:
         """Clear all transient blink state (e.g. on face loss or pause)."""
         self._state = _EyeClosureState.OPEN
         self._closed_started_at = None
         self._pending_single = None
+        self._suppress_motion_until = 0.0
 
     def update(
         self,
@@ -70,6 +80,7 @@ class BlinkDetector:
             emitted_pending = self._pending_single
             self._pending_single = None
             self._cooldown_until = timestamp + self._cfg.cooldown_s
+            self._suppress_motion_until = timestamp + self._cfg.post_blink_suppress_s
 
         # Compute combined blink score using hysteresis thresholds.
         if self._cfg.require_both_eyes:
@@ -108,6 +119,7 @@ class BlinkDetector:
                 if (timestamp - self._pending_single.timestamp) <= self._cfg.double_blink_window_s:
                     self._pending_single = None
                     self._cooldown_until = timestamp + self._cfg.cooldown_s
+                    self._suppress_motion_until = timestamp + self._cfg.post_blink_suppress_s
                     return BlinkEvent(
                         pattern=BlinkPattern.DOUBLE_BLINK,
                         timestamp=timestamp,
@@ -134,6 +146,7 @@ class BlinkDetector:
                 duration_ms=duration_ms,
                 reason="Single deliberate blink (open-closed-open)",
             )
+            self._suppress_motion_until = timestamp + self._cfg.post_blink_suppress_s
             return emitted_pending
 
         return emitted_pending

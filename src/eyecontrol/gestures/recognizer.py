@@ -38,6 +38,10 @@ class GestureRecognizer:
         self._y_history: deque[tuple[float, float]] = deque(maxlen=64)
         self._movement_cooldown_until: float = 0.0
 
+        # Phase 4: latch eligible targets across blink/ambiguity window & track pending nav confirmation.
+        self._latched_target: Optional[tuple[str, str, float]] = None
+        self._pending_nav: Optional[tuple[str, float, float]] = None
+
     @property
     def scroll_mode(self) -> ScrollMode:
         return self._scroll_mode
@@ -52,12 +56,18 @@ class GestureRecognizer:
     def current_zone(self) -> GazeZone:
         return self._current_zone
 
+    @property
+    def pending_nav_label(self) -> Optional[str]:
+        return self._pending_nav[0] if self._pending_nav is not None else None
+
     def reset(self) -> None:
         """Reset dwell timers and movement history on face loss or mode change."""
         self._current_zone = GazeZone.CENTER
         self._zone_entered_at = None
         self._zone_nav_needs_neutral = False
         self._y_history.clear()
+        self._latched_target = None
+        self._pending_nav = None
 
     def classify_zone(self, gaze_x: float, gaze_y: float) -> GazeZone:
         """Classify normalized gaze coordinate into screen zones with neutral hysteresis."""
@@ -87,17 +97,29 @@ class GestureRecognizer:
         self,
         sample: TrackingSample,
         blink_event: Optional[BlinkEvent] = None,
+        suppress_motion_intents: bool = False,
     ) -> list[IntentEvent]:
         """Produce zero or more IntentEvents for a tracking frame and optional blink."""
         if not sample.face_detected or sample.confidence < self._min_confidence:
             self.reset()
             return []
 
+        if self._pending_nav is not None and sample.timestamp > self._pending_nav[1]:
+            self._pending_nav = None
+
+        if sample.has_eligible_target and sample.target_label:
+            self._latched_target = (sample.target_id, sample.target_label, sample.confidence)
+        elif sample.gaze_valid and not suppress_motion_intents:
+            self._latched_target = None
+
         intents: list[IntentEvent] = []
 
-        # 1. Blink-driven intents take precedence over zone proposals when present.
+        # 1. Blink-driven intents take precedence over zone/movement proposals.
         if blink_event is not None:
             if blink_event.pattern == BlinkPattern.DOUBLE_BLINK:
+                self._latched_target = None
+                self._pending_nav = None
+                self._y_history.clear()
                 intents.append(
                     IntentEvent(
                         name="CLOSE_CANDIDATE",
@@ -111,16 +133,37 @@ class GestureRecognizer:
                 return intents
 
             if blink_event.pattern == BlinkPattern.SINGLE_BLINK:
-                if sample.has_eligible_target and sample.target_label:
+                self._y_history.clear()
+                target_info = (
+                    (sample.target_id, sample.target_label, sample.confidence)
+                    if (sample.has_eligible_target and sample.target_label)
+                    else self._latched_target
+                )
+                if target_info is not None:
+                    self._latched_target = None
+                    self._pending_nav = None
                     intents.append(
                         IntentEvent(
                             name="OPEN_CANDIDATE",
-                            confidence=min(sample.confidence, blink_event.confidence),
+                            confidence=min(target_info[2], blink_event.confidence),
                             timestamp=blink_event.timestamp,
                             source="single_blink_on_target",
                             reason=blink_event.reason,
-                            target_id=sample.target_id,
-                            target_label=sample.target_label,
+                            target_id=target_info[0],
+                            target_label=target_info[1],
+                        )
+                    )
+                elif self._pending_nav is not None:
+                    nav_label, _exp, nav_conf = self._pending_nav
+                    self._pending_nav = None
+                    intents.append(
+                        IntentEvent(
+                            name="CONFIRM_CANDIDATE",
+                            confidence=min(nav_conf, blink_event.confidence),
+                            timestamp=blink_event.timestamp,
+                            source="single_blink_nav_confirm",
+                            reason=f"Single blink confirmed pending {nav_label}",
+                            target_label=nav_label,
                         )
                     )
                 else:
@@ -135,7 +178,7 @@ class GestureRecognizer:
                     )
                 return intents
 
-        if not sample.gaze_valid:
+        if not sample.gaze_valid or suppress_motion_intents:
             self._y_history.clear()
             return intents
 
@@ -171,7 +214,7 @@ class GestureRecognizer:
                 intents.append(movement_intent)
 
         # Directional navigation (left / right zones) with neutral reset
-        if zone in (GazeZone.LEFT, GazeZone.RIGHT):
+        if zone in (GazeZone.LEFT, GazeZone.RIGHT) and not intents:
             if (
                 not self._zone_nav_needs_neutral
                 and dwell >= self._cfg.nav_dwell_s
@@ -182,13 +225,20 @@ class GestureRecognizer:
                 intent_name = (
                     "SWITCH_PREVIOUS_CANDIDATE" if zone == GazeZone.LEFT else "SWITCH_NEXT_CANDIDATE"
                 )
+                nav_label = "Switch Previous" if zone == GazeZone.LEFT else "Switch Next"
+                self._pending_nav = (
+                    nav_label,
+                    sample.timestamp + self._cfg.nav_confirm_window_s,
+                    sample.confidence,
+                )
                 intents.append(
                     IntentEvent(
                         name=intent_name,
                         confidence=sample.confidence,
                         timestamp=sample.timestamp,
                         source="gaze_zone_nav",
-                        reason=f"Sustained gaze in {zone.value} zone ({dwell:.2f}s)",
+                        reason=f"Sustained gaze in {zone.value} zone ({dwell:.2f}s); blink to confirm",
+                        target_label=nav_label,
                     )
                 )
 
