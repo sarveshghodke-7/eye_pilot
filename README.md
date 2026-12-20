@@ -1,8 +1,8 @@
-# EyeControl (Phase 0–3 — Calibration, Gaze Preview & Target Detection)
+# EyeControl (Phase 0–4 — Gesture-to-Intent Preview Prototype)
 
 EyeControl is a local-first Windows 10/11 gaze-and-blink interaction layer built around an explicit separation between perception, intent recognition, and action execution.
 
-**Phase 0–3 Status:** Strictly **observe, calibrate, detect targets, and preview (`PREVIEW` / `CALIBRATION` modes)**. EyeControl highlights eligible desktop targets under gaze using Windows UI Automation, renders a preview gaze marker and action alerts, and does **not** move the real OS cursor, click, scroll the desktop, switch windows, close windows, or save/upload webcam frames.
+**Phase 0–4 Status:** Strictly **observe, calibrate, detect targets, and emit preview intent alerts (`PREVIEW` / `CALIBRATION` modes)**. EyeControl highlights eligible desktop targets, disambiguates single/double blinks with target latching and directional navigation confirmation, and does **not** move the real OS cursor, click, scroll the desktop, switch windows, close windows, or save/upload webcam frames.
 
 ## Requirements
 
@@ -33,7 +33,7 @@ Verify Python/package versions, camera availability, display geometry/DPI scalin
 .\.venv\Scripts\python.exe -m eyecontrol --diagnostics
 ```
 
-## Run the Preview App (Phase 1 & Phase 2)
+## Run the Preview App (Phase 1–4)
 
 ```powershell
 .\.venv\Scripts\python.exe -m eyecontrol
@@ -53,7 +53,8 @@ Optional flags:
 - **Gaze Cursor Preview**: Toggle **Show gaze cursor overlay** in Diagnostics to render a non-activating preview ring without moving the real OS cursor.
 - **System tray icon**: Open Diagnostics, Run/Delete Calibration, Pause/Resume Tracking, switch Scroll Mode (`Zone` / `Vertical Movement`), Exit.
 - **Emergency Pause shortcut** inside Diagnostics window: `Ctrl+Alt+P` (or Pause/Resume button).
-- **Alert overlay**: Non-focus-stealing, click-through toast showing predicted actions (`Single Blink`, `Open Candidate`, `Close Candidate`, `Scroll Up`, `Scroll Down`, `Switch Previous`, `Switch Next`) and confidence.
+- **Alert overlay**: Non-focus-stealing, click-through toast showing predicted actions (`Single Blink`, `Open Candidate`, `Close Candidate`, `Confirm Navigation`, `Scroll Up`, `Scroll Down`, `Switch Previous`, `Switch Next`) with target label and confidence.
+- **Gesture precedence & confirmation (Phase 4)**: Dwelling on an eligible target latches it across a blink so a deliberate single blink emits `Open Candidate`; looking left/right arms `Switch Previous` / `Switch Next` for single-blink confirmation (`Confirm Navigation`); double blink resolves unambiguously to `Close Candidate`.
 
 ## Run Unit Tests
 

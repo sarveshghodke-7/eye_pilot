@@ -1,4 +1,4 @@
-# EyeControl — Design Decisions (Phase 0–3)
+# EyeControl — Design Decisions (Phase 0–4)
 
 ## 1. Strict Layered Pipeline & Safety Gate
 Perception (`CameraSource` -> `FaceTracker` -> `FeatureExtractor`), gesture interpretation (`BlinkDetector`, `GestureRecognizer`, `InteractionStateMachine`), and execution policy (`PreviewPolicy`) are separated into independent modules communicating via immutable dataclasses (`TrackingSample`, `IntentEvent`, `AlertEvent`).
@@ -46,6 +46,14 @@ Desktop targets that are known to be inconsistent or unsupported without further
 - **Container & self-window filtering:** Oversized containers (`> 55%` of screen area), tiny controls (`< 10 px`), unlabeled controls, disabled controls, and EyeControl's own `pid` are marked `is_actionable=False` with explicit `unsupported_reason` so low-confidence or background surfaces never highlight or create `OPEN_CANDIDATE`.
 - **Dwell + non-activating highlight (`TargetDwellTracker`, `TargetHighlightOverlay`):** Requires `0.55s` continuous hover (`grace_period_s=0.18s`) before setting `has_eligible_target=True`; resets immediately on face loss or low confidence. The highlight widget uses `WindowTransparentForInput`, `WindowDoesNotAcceptFocus`, and `WA_ShowWithoutActivating`.
 - **Capability probe (`--diagnostics` / Diagnostics UI):** Explicitly reports Taskbar (`Shell_TrayWnd`), Desktop (`Progman`), Foreground Window accessibility, and UIPI/custom-surface limitations rather than inventing fake targets.
+
+## 8. Phase 4 Gesture-to-Intent Integration & Precedence
+- **Explicit precedence hierarchy:** Safety/mode gates (`PAUSED`, `ERROR`, `CALIBRATION`, face loss, low confidence) > `DOUBLE_BLINK` (`CLOSE_CANDIDATE`) > `SINGLE_BLINK` (`OPEN_CANDIDATE` on eligible/latched target > `CONFIRM_CANDIDATE` on pending directional nav > plain `BLINK`) > scroll (`zone` / `movement`) and directional navigation (`LEFT` / `RIGHT`).
+- **Blink-latch for target confirmation:** Because `gaze_valid` drops while eyes close, `TargetDwellTracker` preserves an active/eligible target across `blink_active=True` for up to `blink_latch_s` (`1.35s`) when face confidence remains healthy, and `GestureRecognizer` latches the hovered target across `double_blink_window_s`. This lets single-blink `OPEN_CANDIDATE` succeed reliably without wiping out the target mid-blink, while `DOUBLE_BLINK` supersedes it cleanly with `CLOSE_CANDIDATE`.
+- **Peak blink closure confidence:** `BlinkDetector` tracks `_peak_closed_score` across closed frames rather than sampling the reopen frame's low blink score, producing accurate confidence values on emitted `BlinkEvent`s.
+- **Directional navigation confirmation:** Sustained left/right gaze arms `_pending_nav` (`nav_confirm_window_s = 2.50s`) and requires a neutral-zone reset before re-proposing. A subsequent single blink within the window emits `CONFIRM_CANDIDATE` for `Switch Previous` / `Switch Next`.
+- **Post-blink motion suppression:** `BlinkDetector.is_motion_suppressed()` freezes vertical movement scroll, zone scroll, and directional nav while eyes are closed, during `double_blink_window_s`, and for `post_blink_suppress_s` (`0.25s`) afterward so post-blink iris recovery never triggers false scroll events.
+
 
 
 
