@@ -486,42 +486,44 @@ class EyeControlAppController:
 
     def _apply_target_resolution_and_dwell(self, sample: TrackingSample) -> TrackingSample:
         """Schedule UIA target lookup, advance dwell timer, and update highlight overlay."""
-        tracking_ok = (
+        face_tracking_ok = (
             sample.face_detected
-            and sample.gaze_valid
             and sample.confidence >= self._settings.min_tracking_confidence
             and self._state_machine.mode == AppMode.PREVIEW
         )
-        if not self._target_detection_enabled or not tracking_ok:
+        if not self._target_detection_enabled or not face_tracking_ok:
             dwell = self._dwell_tracker.update(sample.timestamp, None, tracking_ok=False)
             self._target_highlight.hide()
             self._diagnostics.update_target_status(None, dwell)
             return sample
 
-        screen = QApplication.primaryScreen()
-        if screen is not None:
-            geo = screen.geometry()
-            dpr = screen.devicePixelRatio()
-            phys_x, phys_y = normalized_to_physical(
-                sample.gaze_x,
-                sample.gaze_y,
-                geo.left(),
-                geo.top(),
-                geo.width(),
-                geo.height(),
-                device_pixel_ratio=dpr,
-            )
-            self._target_worker.request_lookup(
-                phys_x,
-                phys_y,
-                int(round(geo.width() * dpr)),
-                int(round(geo.height() * dpr)),
-            )
+        blink_active = not sample.gaze_valid
+        if not blink_active:
+            screen = QApplication.primaryScreen()
+            if screen is not None:
+                geo = screen.geometry()
+                dpr = screen.devicePixelRatio()
+                phys_x, phys_y = normalized_to_physical(
+                    sample.gaze_x,
+                    sample.gaze_y,
+                    geo.left(),
+                    geo.top(),
+                    geo.width(),
+                    geo.height(),
+                    device_pixel_ratio=dpr,
+                )
+                self._target_worker.request_lookup(
+                    phys_x,
+                    phys_y,
+                    int(round(geo.width() * dpr)),
+                    int(round(geo.height() * dpr)),
+                )
 
         dwell: DwellState = self._dwell_tracker.update(
             sample.timestamp,
-            self._latest_candidate,
+            None if blink_active else self._latest_candidate,
             tracking_ok=True,
+            blink_active=blink_active,
         )
         self._diagnostics.update_target_status(dwell.candidate, dwell)
 

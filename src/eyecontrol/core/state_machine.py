@@ -35,6 +35,8 @@ class InteractionStateMachine:
             min_confidence=self._settings.min_tracking_confidence,
         )
         self._last_error: Optional[str] = None
+        self._intent_counts: dict[str, int] = {}
+        self._suppressed_frames: int = 0
 
     @property
     def mode(self) -> AppMode:
@@ -47,6 +49,18 @@ class InteractionStateMachine:
     @property
     def scroll_mode(self) -> ScrollMode:
         return self._recognizer.scroll_mode
+
+    @property
+    def pending_nav_label(self) -> Optional[str]:
+        return self._recognizer.pending_nav_label
+
+    @property
+    def intent_counts(self) -> dict[str, int]:
+        return dict(self._intent_counts)
+
+    @property
+    def suppressed_frames(self) -> int:
+        return self._suppressed_frames
 
     def set_scroll_mode(self, mode: ScrollMode) -> None:
         self._recognizer.scroll_mode = mode
@@ -97,12 +111,14 @@ class InteractionStateMachine:
         if self._mode in (AppMode.STARTING, AppMode.CALIBRATION, AppMode.PAUSED, AppMode.ERROR):
             self._blink_detector.reset()
             self._recognizer.reset()
+            self._suppressed_frames += 1
             return []
 
         tracking_ok = sample.face_detected and sample.confidence >= self._settings.min_tracking_confidence
         if not tracking_ok:
             self._blink_detector.reset()
             self._recognizer.reset()
+            self._suppressed_frames += 1
             return []
 
         blink_event = self._blink_detector.update(
@@ -111,5 +127,13 @@ class InteractionStateMachine:
             eye_blink_right=sample.eye_blink_right,
             tracking_ok=tracking_ok,
         )
-        return self._recognizer.process(sample, blink_event=blink_event)
+        suppress_motion = self._blink_detector.is_motion_suppressed(sample.timestamp)
+        intents = self._recognizer.process(
+            sample,
+            blink_event=blink_event,
+            suppress_motion_intents=suppress_motion,
+        )
+        for intent in intents:
+            self._intent_counts[intent.name] = self._intent_counts.get(intent.name, 0) + 1
+        return intents
 
