@@ -38,9 +38,27 @@ class TargetDwellTracker:
         timestamp: float,
         candidate: Optional[TargetCandidate],
         tracking_ok: bool = True,
+        blink_active: bool = False,
     ) -> DwellState:
         """Advance dwell state for the currently resolved target candidate."""
         if not tracking_ok:
+            self.reset()
+            return DwellState(candidate=None, progress=0.0, eligible=False)
+
+        if blink_active:
+            if (
+                self._active_candidate is not None
+                and self._last_seen_at is not None
+                and (timestamp - self._last_seen_at) <= self._cfg.blink_latch_s
+            ):
+                started = self._last_seen_at if self._dwell_started_at is None else self._dwell_started_at
+                elapsed = max(0.0, self._last_seen_at - started)
+                progress = min(1.0, elapsed / max(1e-4, self._cfg.dwell_s))
+                return DwellState(
+                    candidate=self._active_candidate,
+                    progress=progress,
+                    eligible=progress >= 1.0,
+                )
             self.reset()
             return DwellState(candidate=None, progress=0.0, eligible=False)
 
@@ -51,7 +69,8 @@ class TargetDwellTracker:
                 and (timestamp - self._last_seen_at) <= self._cfg.grace_period_s
             ):
                 # Hold briefly across momentary target resolution misses without advancing dwell.
-                elapsed = max(0.0, self._last_seen_at - (self._dwell_started_at or self._last_seen_at))
+                started = self._last_seen_at if self._dwell_started_at is None else self._dwell_started_at
+                elapsed = max(0.0, self._last_seen_at - started)
                 progress = min(1.0, elapsed / max(1e-4, self._cfg.dwell_s))
                 return DwellState(
                     candidate=self._active_candidate,

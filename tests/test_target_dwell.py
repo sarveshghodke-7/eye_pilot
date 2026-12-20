@@ -65,6 +65,24 @@ def test_low_confidence_or_face_loss_prevents_eligible_target() -> None:
     assert tracker.update(1.35, high, tracking_ok=True).eligible is False
 
 
+def test_eligible_target_preserved_across_blink_up_to_latch_timeout() -> None:
+    tracker = TargetDwellTracker(
+        TargetConfig(dwell_s=0.30, blink_latch_s=1.0, min_target_confidence=0.65)
+    )
+    high = _candidate(confidence=0.90, actionable=True)
+    tracker.update(0.0, high)
+    assert tracker.update(0.35, high).eligible is True
+
+    # During active blink (gaze_valid=False, face still detected), eligible target stays latched
+    during_blink = tracker.update(0.50, None, tracking_ok=True, blink_active=True)
+    assert during_blink.eligible is True
+    assert during_blink.candidate is not None and during_blink.candidate.label == "Open"
+
+    # Past blink_latch_s, stale latch clears safely
+    expired = tracker.update(1.50, None, tracking_ok=True, blink_active=True)
+    assert expired.eligible is False and expired.candidate is None
+
+
 def test_state_machine_emits_open_candidate_only_when_dwell_eligible() -> None:
     settings = EyeControlSettings(
         blink=BlinkConfig(
