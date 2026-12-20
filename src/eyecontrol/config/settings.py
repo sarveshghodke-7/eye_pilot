@@ -30,6 +30,7 @@ class BlinkConfig(BaseModel):
     max_blink_duration_s: float = Field(default=0.65, ge=0.1, le=2.0)
     double_blink_window_s: float = Field(default=0.55, ge=0.15, le=1.5)
     cooldown_s: float = Field(default=0.80, ge=0.1, le=5.0)
+    post_blink_suppress_s: float = Field(default=0.25, ge=0.0, le=1.5)
     require_both_eyes: bool = Field(default=True)
 
 
@@ -43,6 +44,7 @@ class GazeZoneConfig(BaseModel):
     neutral_margin: float = Field(default=0.05, ge=0.0, le=0.2)
     scroll_dwell_s: float = Field(default=0.45, ge=0.1, le=3.0)
     nav_dwell_s: float = Field(default=0.60, ge=0.1, le=3.0)
+    nav_confirm_window_s: float = Field(default=2.50, ge=0.4, le=8.0)
     scroll_cooldown_s: float = Field(default=0.70, ge=0.1, le=5.0)
     nav_cooldown_s: float = Field(default=1.20, ge=0.1, le=5.0)
     movement_delta_threshold: float = Field(default=0.18, ge=0.05, le=0.8)
@@ -95,6 +97,7 @@ class TargetConfig(BaseModel):
     enabled: bool = Field(default=True)
     dwell_s: float = Field(default=0.55, ge=0.1, le=3.0)
     grace_period_s: float = Field(default=0.18, ge=0.0, le=1.0)
+    blink_latch_s: float = Field(default=1.35, ge=0.2, le=4.0)
     min_target_confidence: float = Field(default=0.60, ge=0.1, le=0.99)
     probe_interval_ms: int = Field(default=120, ge=40, le=1000)
     max_area_ratio: float = Field(default=0.55, ge=0.05, le=0.95)

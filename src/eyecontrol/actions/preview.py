@@ -15,6 +15,7 @@ _ACTION_LABELS: dict[str, tuple[str, bool]] = {
     "SCROLL_DOWN_CANDIDATE": ("Scroll Down", False),
     "SWITCH_PREVIOUS_CANDIDATE": ("Switch Previous", False),
     "SWITCH_NEXT_CANDIDATE": ("Switch Next", False),
+    "CONFIRM_CANDIDATE": ("Confirm Navigation", False),
 }
 
 
@@ -45,6 +46,7 @@ class PreviewPolicy:
             "SCROLL_DOWN_CANDIDATE": self._policy.allow_scroll,
             "SWITCH_PREVIOUS_CANDIDATE": self._policy.allow_app_switch,
             "SWITCH_NEXT_CANDIDATE": self._policy.allow_app_switch,
+            "CONFIRM_CANDIDATE": self._policy.allow_app_switch,
             "CLOSE_CANDIDATE": self._policy.allow_close_window,
         }
         return mapping.get(intent.name, False)
