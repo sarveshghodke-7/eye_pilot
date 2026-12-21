@@ -55,6 +55,11 @@ def test_alert_overlay_and_status_pill_render_without_focus(qapp: QApplication) 
     )
     shown = overlay.show_alert(alert, bypass_rate_limit=True)
     assert shown is True
+    screen = qapp.primaryScreen()
+    if screen is not None:
+        geo = screen.availableGeometry()
+        assert overlay.y() <= geo.top() + 30
+        assert abs(overlay.geometry().center().x() - geo.center().x()) <= 4
     # Rate limiting suppresses an immediate second non-high-risk alert
     assert overlay.show_alert(alert) is False
     # High-risk alert bypasses rate limit by default

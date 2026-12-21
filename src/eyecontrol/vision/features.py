@@ -252,24 +252,53 @@ class FeatureExtractor:
         )
 
 
+def _draw_iris_reticle(
+    overlay: np.ndarray,
+    landmarks: list[object],
+    iris_indices: tuple[int, ...],
+    corner_indices: tuple[int, int],
+    width: int,
+    height: int,
+) -> None:
+    """Draw a subtle anti-aliased teal iris reticle and minimal eye-corner anchors (BGR)."""
+    center = _mean_xy(landmarks, iris_indices)
+    if center is None:
+        return
+    cx, cy = int(round(center[0] * width)), int(round(center[1] * height))
+
+    iris_xs = [float(landmarks[i].x) * width for i in iris_indices if i < len(landmarks)]  # type: ignore[attr-defined]
+    iris_ys = [float(landmarks[i].y) * height for i in iris_indices if i < len(landmarks)]  # type: ignore[attr-defined]
+    if iris_xs and iris_ys:
+        rad = int(round(max(4.0, min(14.0, max(max(iris_xs) - min(iris_xs), max(iris_ys) - min(iris_ys)) * 0.55))))
+    else:
+        rad = 7
+
+    # BGR soft cyan-teal ring + crisp center dot (never yellow)
+    ring_bgr = (240, 205, 80)
+    dot_bgr = (180, 235, 110)
+    cv2.circle(overlay, (cx, cy), rad, ring_bgr, 1, cv2.LINE_AA)
+    cv2.circle(overlay, (cx, cy), 2, dot_bgr, -1, cv2.LINE_AA)
+
+    for c_idx in corner_indices:
+        if c_idx < len(landmarks):
+            pt = landmarks[c_idx]
+            px, py = int(round(pt.x * width)), int(round(pt.y * height))  # type: ignore[attr-defined]
+            cv2.circle(overlay, (px, py), 2, (200, 180, 120), -1, cv2.LINE_AA)
+
+
 def draw_debug_landmarks(
     frame_bgr: np.ndarray,
     obs: FaceObservation,
     mirror_horizontal: bool = True,
 ) -> np.ndarray:
-    """Draw eye contours and iris points onto a copy of the frame for local diagnostics UI."""
+    """Draw clean, translucent iris reticles onto a copy of the frame for local diagnostics."""
     canvas = frame_bgr.copy()
     if obs.face_detected and obs.landmarks:
         h, w = canvas.shape[:2]
-        for idx in LEFT_EYE_INDICES + RIGHT_EYE_INDICES:
-            if idx < len(obs.landmarks):
-                pt = obs.landmarks[idx]
-                cv2.circle(canvas, (int(pt.x * w), int(pt.y * h)), 1, (56, 189, 248), -1)
-
-        for idx in LEFT_IRIS_INDICES + RIGHT_IRIS_INDICES:
-            if idx < len(obs.landmarks):
-                pt = obs.landmarks[idx]
-                cv2.circle(canvas, (int(pt.x * w), int(pt.y * h)), 2, (52, 211, 153), -1)
+        overlay = canvas.copy()
+        _draw_iris_reticle(overlay, obs.landmarks, LEFT_IRIS_INDICES, LEFT_EYE_CORNERS, w, h)
+        _draw_iris_reticle(overlay, obs.landmarks, RIGHT_IRIS_INDICES, RIGHT_EYE_CORNERS, w, h)
+        cv2.addWeighted(overlay, 0.72, canvas, 0.28, 0.0, dst=canvas)
     if mirror_horizontal:
         canvas = cv2.flip(canvas, 1)
     return canvas

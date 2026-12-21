@@ -143,14 +143,15 @@ class AlertOverlay(QWidget):
         self._title.setStyleSheet("color: #F8FAFC; background: transparent; border: none;")
         self._details.setStyleSheet("color: #CBD5E1; background: transparent; border: none;")
 
-    def _position_bottom_right(self) -> None:
+    def _position_top_center(self) -> None:
+        """Position the horizontal alert toast at top-center just below the webcam."""
         screen = QApplication.primaryScreen()
         if screen is None:
             return
         geo = screen.availableGeometry()
         self.adjustSize()
-        x = geo.right() - self.width() - 24
-        y = geo.bottom() - self.height() - 28
+        x = geo.center().x() - self.width() // 2
+        y = geo.top() + 14
         self.move(x, y)
 
     def show_alert(self, alert: AlertEvent, bypass_rate_limit: Optional[bool] = None) -> bool:
@@ -167,7 +168,7 @@ class AlertOverlay(QWidget):
         self._title.setText(f"{alert.action_label} ({alert.confidence * 100:.0f}%)")
         self._details.setText(f"{alert.reason}{target_part}")
 
-        self._position_bottom_right()
+        self._position_top_center()
         self.show()
         self.raise_()
 
