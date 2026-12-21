@@ -15,8 +15,8 @@ class CameraConfig(BaseModel):
     """Webcam capture configuration."""
 
     index: int = Field(default=0, ge=0, description="OpenCV camera index.")
-    width: int = Field(default=640, ge=160, le=3840)
-    height: int = Field(default=480, ge=120, le=2160)
+    width: int = Field(default=1280, ge=160, le=3840)
+    height: int = Field(default=720, ge=120, le=2160)
     fps: int = Field(default=30, ge=5, le=120)
     stale_frame_timeout_s: float = Field(default=2.0, gt=0.1)
     mirror_horizontal: bool = Field(
@@ -89,23 +89,27 @@ class CalibrationConfig(BaseModel):
     """Configuration for 9-point gaze calibration and held-out validation."""
 
     margin_norm: float = Field(default=0.05, ge=0.03, le=0.25)
-    samples_per_target: int = Field(default=18, ge=6, le=100)
+    samples_per_target: int = Field(default=22, ge=6, le=100)
     min_samples_per_target: int = Field(default=8, ge=4, le=60)
-    settle_discard_s: float = Field(default=0.18, ge=0.0, le=1.5)
+    settle_discard_s: float = Field(default=0.28, ge=0.0, le=1.5)
     max_acceptable_mean_error_norm: float = Field(default=0.22, ge=0.05, le=0.6)
     ridge_alpha: float = Field(default=2.0, ge=0.01, le=100.0)
-    max_feature_mad_z: float = Field(default=3.2, ge=1.5, le=8.0)
+    max_feature_mad_z: float = Field(default=2.6, ge=1.5, le=8.0)
 
 
 class FilterConfig(BaseModel):
-    """One Euro-style coordinate smoothing, dead-zone, and outlier filter config."""
+    """One Euro-style coordinate smoothing, median, dead-zone, and fixation-lock config."""
 
     enabled: bool = Field(default=True)
-    min_cutoff: float = Field(default=0.95, ge=0.05, le=20.0)
+    median_window: int = Field(default=5, ge=1, le=15)
+    min_cutoff: float = Field(default=0.80, ge=0.05, le=20.0)
     beta: float = Field(default=0.06, ge=0.0, le=5.0)
     d_cutoff: float = Field(default=1.0, ge=0.05, le=20.0)
-    dead_zone_norm: float = Field(default=0.008, ge=0.0, le=0.1)
-    max_jump_norm: float = Field(default=0.35, ge=0.05, le=1.0)
+    dead_zone_norm: float = Field(default=0.014, ge=0.0, le=0.1)
+    fixation_radius_norm: float = Field(default=0.036, ge=0.0, le=0.2)
+    saccade_unlock_norm: float = Field(default=0.055, ge=0.01, le=0.3)
+    fixation_smoothing_alpha: float = Field(default=0.14, ge=0.02, le=1.0)
+    max_jump_norm: float = Field(default=0.45, ge=0.05, le=1.0)
     face_loss_hold_s: float = Field(default=0.25, ge=0.0, le=2.0)
 
 

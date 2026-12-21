@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import math
+from collections import deque
+from statistics import median
 from typing import Optional
 
 from eyecontrol.config.settings import FilterConfig
@@ -60,15 +62,20 @@ class OneEuroFilter1D:
 
 
 class CoordinateFilter:
-    """2D gaze coordinate smoother with dead zone, outlier suppression, and face-loss hold."""
+    """2D gaze smoother with sliding median, One Euro filter, and fixation-lock hysteresis."""
 
     def __init__(self, config: FilterConfig | None = None) -> None:
         self._cfg = config or FilterConfig()
         self._fx = OneEuroFilter1D(self._cfg.min_cutoff, self._cfg.beta, self._cfg.d_cutoff)
         self._fy = OneEuroFilter1D(self._cfg.min_cutoff, self._cfg.beta, self._cfg.d_cutoff)
+        self._win_x: deque[float] = deque(maxlen=max(1, self._cfg.median_window))
+        self._win_y: deque[float] = deque(maxlen=max(1, self._cfg.median_window))
         self._last_output: Optional[tuple[float, float]] = None
         self._last_valid_ts: Optional[float] = None
         self._pending_jump_count: int = 0
+        self._fixation_locked: bool = False
+        self._settle_count: int = 0
+        self._unlock_count: int = 0
 
     @property
     def last_output(self) -> Optional[tuple[float, float]]:
@@ -78,9 +85,14 @@ class CoordinateFilter:
         """Clear filter history so future tracking resumes cleanly without drift."""
         self._fx.reset()
         self._fy.reset()
+        self._win_x.clear()
+        self._win_y.clear()
         self._last_output = None
         self._last_valid_ts = None
         self._pending_jump_count = 0
+        self._fixation_locked = False
+        self._settle_count = 0
+        self._unlock_count = 0
 
     def update(
         self,
@@ -116,13 +128,52 @@ class CoordinateFilter:
                 return self._last_output
             self._pending_jump_count = 0
 
-        fx = max(0.0, min(1.0, self._fx.update(timestamp, cx)))
-        fy = max(0.0, min(1.0, self._fy.update(timestamp, cy)))
+        self._win_x.append(cx)
+        self._win_y.append(cy)
+        mx = float(median(self._win_x))
+        my = float(median(self._win_y))
 
-        if self._last_output is not None:
+        fx = max(0.0, min(1.0, self._fx.update(timestamp, mx)))
+        fy = max(0.0, min(1.0, self._fy.update(timestamp, my)))
+
+        if self._last_output is not None and self._cfg.dead_zone_norm > 0.0:
             step = math.hypot(fx - self._last_output[0], fy - self._last_output[1])
+            med_dist = math.hypot(mx - self._last_output[0], my - self._last_output[1])
+
+            if self._fixation_locked:
+                if med_dist >= self._cfg.saccade_unlock_norm:
+                    self._unlock_count += 1
+                else:
+                    self._unlock_count = 0
+
+                if self._unlock_count < 2:
+                    lock_dz = max(self._cfg.dead_zone_norm, self._cfg.fixation_radius_norm)
+                    if med_dist < lock_dz:
+                        return self._last_output
+                    # Gentle centroid pull while locked so smooth slow drift works without jitter.
+                    a = self._cfg.fixation_smoothing_alpha
+                    lx = max(0.0, min(1.0, (1.0 - a) * self._last_output[0] + a * mx))
+                    ly = max(0.0, min(1.0, (1.0 - a) * self._last_output[1] + a * my))
+                    self._last_output = (lx, ly)
+                    return self._last_output
+
+                # Deliberate saccade confirmed: unlock cleanly
+                self._fixation_locked = False
+                self._settle_count = 0
+                self._unlock_count = 0
+
             if step < self._cfg.dead_zone_norm:
+                self._settle_count += 1
+                if self._settle_count >= 3:
+                    self._fixation_locked = True
                 return self._last_output
+
+            if self._cfg.fixation_radius_norm > 0.0 and step < self._cfg.fixation_radius_norm * 0.55:
+                self._settle_count += 1
+                if self._settle_count >= 4:
+                    self._fixation_locked = True
+            else:
+                self._settle_count = 0
 
         self._last_output = (fx, fy)
         return self._last_output

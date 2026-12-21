@@ -55,3 +55,36 @@ def test_filter_rejects_single_frame_spike_and_resets_on_face_loss() -> None:
     # Prolonged face loss clears output (no unbounded drift)
     assert flt.update(0.40, 0.0, 0.0, valid=False) is None
     assert flt.last_output is None
+
+
+def test_filter_fixation_lock_holds_steady_under_jitter_and_unlocks_on_saccade() -> None:
+    flt = CoordinateFilter(
+        FilterConfig(
+            median_window=5,
+            min_cutoff=0.80,
+            beta=0.06,
+            dead_zone_norm=0.014,
+            fixation_radius_norm=0.036,
+            saccade_unlock_norm=0.055,
+            fixation_smoothing_alpha=0.14,
+        )
+    )
+    assert flt.update(0.00, 0.50, 0.50, valid=True) == (0.50, 0.50)
+
+    # Settle into fixation lock with repeated near-anchor readings
+    for i in range(1, 6):
+        pos = flt.update(i * 0.033, 0.502, 0.499, valid=True)
+    assert pos is not None
+    locked_pos = pos
+
+    # 30 px webcam-like jitter (+/- 0.022 norm) stays dead-still once fixation locked
+    for j in range(6, 16):
+        jitter_x = locked_pos[0] + (0.022 if j % 2 == 0 else -0.022)
+        jitter_y = locked_pos[1] + (-0.018 if j % 2 == 0 else 0.018)
+        out = flt.update(j * 0.033, jitter_x, jitter_y, valid=True)
+        assert out == locked_pos
+
+    # Deliberate saccade beyond saccade_unlock_norm breaks lock and moves to target
+    for k in range(16, 31):
+        out = flt.update(k * 0.033, 0.78, 0.75, valid=True)
+    assert out is not None and out[0] > 0.70 and out[1] > 0.68

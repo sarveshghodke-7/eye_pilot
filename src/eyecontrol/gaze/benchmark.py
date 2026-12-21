@@ -60,6 +60,8 @@ def evaluate_trace(trace: CalibrationTrace, ridge_alpha: float = 2.0) -> dict[st
         candidates.append(("appearance_iris_linear_ridge", 1, base_alpha, tuple(range(10))))
         candidates.append(("fused_compact_linear_ridge", 1, base_alpha, (4, 5, 6, 7, 8, 9)))
     if n_cols >= 12:
+        candidates.append(("iris_head_linear_ridge", 1, max(base_alpha, 2.0), (0, 1, 2, 3, 4, 5, 10, 11)))
+        candidates.append(("avg_iris_app_head_linear_ridge", 1, max(base_alpha, 2.0), (4, 5, 6, 7, 10, 11)))
         candidates.append(("fused_head_compact_linear_ridge", 1, max(base_alpha, 2.5), (4, 5, 6, 7, 8, 9, 10, 11)))
         candidates.append(("fused_head_linear_ridge", 1, max(base_alpha, 3.0), tuple(range(12))))
 

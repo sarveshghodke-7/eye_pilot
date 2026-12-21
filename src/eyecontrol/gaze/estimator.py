@@ -147,6 +147,10 @@ class GazeEstimator:
             candidates.append(("fused_compact_linear_ridge", 1, base_alpha, compact_idx))
         if n_cols >= 12:
             head_compact_idx = (4, 5, 6, 7, 8, 9, 10, 11)
+            iris_head_idx = (0, 1, 2, 3, 4, 5, 10, 11)
+            avg_iris_app_head_idx = (4, 5, 6, 7, 10, 11)
+            candidates.append(("iris_head_linear_ridge", 1, max(base_alpha, 2.0), iris_head_idx))
+            candidates.append(("avg_iris_app_head_linear_ridge", 1, max(base_alpha, 2.0), avg_iris_app_head_idx))
             candidates.append(("fused_head_compact_linear_ridge", 1, max(base_alpha, 2.5), head_compact_idx))
             candidates.append(("fused_head_linear_ridge", 1, max(base_alpha, 3.0), tuple(range(12))))
         elif n_cols > 6:

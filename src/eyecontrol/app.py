@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 import sys
 import threading
 import time
@@ -141,6 +142,30 @@ class AppearanceWorker(QThread):
                 )
                 if pred is not None and not self._paused:
                     with self._lock:
+                        if self._latest is not None:
+                            prev = self._latest[1]
+                            delta = math.hypot(
+                                pred.yaw_rad - prev.yaw_rad,
+                                pred.pitch_rad - prev.pitch_rad,
+                            )
+                            # Velocity-adaptive EMA suppresses 4-deg bin flicker during fixation
+                            # while keeping large saccades (> 8 deg) fast and responsive.
+                            if delta < 0.07:
+                                alpha = 0.25
+                            elif delta > 0.14:
+                                alpha = 0.72
+                            else:
+                                t = (delta - 0.07) / 0.07
+                                alpha = 0.25 + t * (0.72 - 0.25)
+                            yaw_deg = (1.0 - alpha) * prev.yaw_deg + alpha * pred.yaw_deg
+                            pitch_deg = (1.0 - alpha) * prev.pitch_deg + alpha * pred.pitch_deg
+                            pred = AppearanceGazePrediction(
+                                pitch_deg=pitch_deg,
+                                yaw_deg=yaw_deg,
+                                pitch_rad=math.radians(pitch_deg),
+                                yaw_rad=math.radians(yaw_deg),
+                                confidence=pred.confidence,
+                            )
                         self._latest = (time.monotonic(), pred)
                 self.msleep(interval_ms)
         except Exception as exc:
@@ -570,6 +595,7 @@ class EyeControlAppController:
                 gaze_y=sample.gaze_y,
                 gaze_valid=sample.gaze_valid,
                 gaze_calibrated=sample.gaze_calibrated,
+                has_appearance_gaze=sample.has_appearance_gaze,
                 feature_vector=sample.feature_vector,
                 head_yaw_deg=sample.head_yaw_deg,
                 head_pitch_deg=sample.head_pitch_deg,
@@ -657,6 +683,7 @@ class EyeControlAppController:
             gaze_y=filtered[1],
             gaze_valid=sample.gaze_valid and filtered_valid,
             gaze_calibrated=calibrated,
+            has_appearance_gaze=sample.has_appearance_gaze,
             feature_vector=sample.feature_vector,
             head_yaw_deg=sample.head_yaw_deg,
             head_pitch_deg=sample.head_pitch_deg,
