@@ -132,6 +132,7 @@ def test_gaze_cursor_overlay_and_calibration_window_smoke(qapp: QApplication) ->
         on_cancelled=lambda: None,
     )
     assert len(cal_win.collector.targets) == 9
+    assert cal_win.stage == "calibrate"
     cal_win.close()
 
     highlight = TargetHighlightOverlay()

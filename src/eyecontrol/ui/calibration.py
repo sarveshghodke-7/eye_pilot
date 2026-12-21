@@ -17,13 +17,18 @@ from PySide6.QtWidgets import (
 )
 
 from eyecontrol.config.settings import CalibrationConfig
-from eyecontrol.core.events import CalibrationReport, TrackingSample
-from eyecontrol.gaze.calibration import CalibrationCollector
+from eyecontrol.core.events import (
+    CalibrationReport,
+    CalibrationSample,
+    HeldOutEvaluationResult,
+    TrackingSample,
+)
+from eyecontrol.gaze.calibration import CalibrationCollector, generate_five_point_test_targets
 from eyecontrol.gaze.estimator import GazeEstimator
 
 
 class CalibrationWindow(QWidget):
-    """Active-display 9-point calibration wizard with explicit user-confirmed capture."""
+    """Active-display 9-point calibration + 5-point unseen held-out verification wizard."""
 
     def __init__(
         self,
@@ -31,13 +36,32 @@ class CalibrationWindow(QWidget):
         min_confidence: float,
         on_completed: Callable[[GazeEstimator, CalibrationReport], None],
         on_cancelled: Callable[[], None],
+        enable_held_out_test: bool = True,
+        on_held_out_completed: Optional[
+            Callable[[HeldOutEvaluationResult, list[CalibrationSample], list[CalibrationSample], int, int], None]
+        ] = None,
     ) -> None:
         super().__init__(None)
         self._cfg = config
-        self._collector = CalibrationCollector(config, min_confidence=min_confidence)
+        self._min_confidence = min_confidence
+        self._cal_collector = CalibrationCollector(config, min_confidence=min_confidence)
+        self._test_collector = CalibrationCollector(
+            config,
+            min_confidence=min_confidence,
+            targets=generate_five_point_test_targets(),
+            samples_per_target=min(10, config.samples_per_target),
+            min_samples_per_target=min(5, config.min_samples_per_target),
+        )
+        self._stage = "calibrate"  # "calibrate" -> "held_out_test"
+        self._collector = self._cal_collector
         self._on_completed = on_completed
         self._on_cancelled = on_cancelled
+        self._enable_held_out_test = enable_held_out_test
+        self._on_held_out_completed = on_held_out_completed
+        self._fitted_estimator: Optional[GazeEstimator] = None
+        self._train_clean: list[CalibrationSample] = []
         self._latest_report: Optional[CalibrationReport] = None
+        self._latest_held_out: Optional[HeldOutEvaluationResult] = None
         self._status_text = (
             "Look directly at the highlighted cyan target, then HOLD [Space] (or Hold Capture) "
             "until samples fill. Press [Esc] to cancel."
@@ -85,10 +109,21 @@ class CalibrationWindow(QWidget):
         self._reset_btn = QPushButton("Restart All")
         self._reset_btn.clicked.connect(self._restart_all)
 
+        self._skip_test_btn = QPushButton("Skip Held-Out Test")
+        self._skip_test_btn.clicked.connect(self._skip_held_out_test)
+        self._skip_test_btn.hide()
+
         self._cancel_btn = QPushButton("Cancel (Esc)")
         self._cancel_btn.clicked.connect(self._cancel)
 
-        for btn in (self._capture_btn, self._next_btn, self._retry_btn, self._reset_btn, self._cancel_btn):
+        for btn in (
+            self._capture_btn,
+            self._next_btn,
+            self._retry_btn,
+            self._reset_btn,
+            self._skip_test_btn,
+            self._cancel_btn,
+        ):
             btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             btn.setStyleSheet(
                 "QPushButton { background-color: #1E293B; color: #F8FAFC; border: 1px solid #475569; "
@@ -111,6 +146,14 @@ class CalibrationWindow(QWidget):
     def latest_report(self) -> Optional[CalibrationReport]:
         return self._latest_report
 
+    @property
+    def latest_held_out(self) -> Optional[HeldOutEvaluationResult]:
+        return self._latest_held_out
+
+    @property
+    def stage(self) -> str:
+        return self._stage
+
     def _fit_to_primary_screen(self) -> None:
         screen = QApplication.primaryScreen()
         if screen is not None:
@@ -119,9 +162,20 @@ class CalibrationWindow(QWidget):
             self.resize(1280, 720)
 
     def start_session(self) -> None:
-        """Reset calibration state, fit to active screen, and show window."""
-        self._collector.reset()
+        """Reset calibration + held-out test state, fit to active screen, and show window."""
+        self._stage = "calibrate"
+        self._collector = self._cal_collector
+        self._cal_collector.reset()
+        self._test_collector.reset()
+        self._fitted_estimator = None
+        self._train_clean = []
         self._latest_report = None
+        self._latest_held_out = None
+        self._skip_test_btn.hide()
+        self._status_text = (
+            "Look directly at the highlighted cyan target, then HOLD [Space] (or Hold Capture) "
+            "until samples fill. Press [Esc] to cancel."
+        )
         self._fit_to_primary_screen()
         self._refresh_labels()
         self.show()
@@ -141,7 +195,7 @@ class CalibrationWindow(QWidget):
         if added:
             self._status_text = (
                 f"Target {self._collector.current_target.label}: "
-                f"{count}/{self._cfg.samples_per_target} samples captured."
+                f"{count}/{self._collector.samples_per_target} samples captured."
             )
         elif reason == "Target sample quota reached":
             self._collector.end_confirmation()
@@ -160,7 +214,7 @@ class CalibrationWindow(QWidget):
     def _stop_confirm(self) -> None:
         self._collector.end_confirmation()
         count = self._collector.target_sample_count()
-        if count >= self._cfg.samples_per_target:
+        if count >= self._collector.samples_per_target:
             self._advance_or_fit()
         else:
             self._refresh_labels()
@@ -173,16 +227,23 @@ class CalibrationWindow(QWidget):
         self.update()
 
     def _restart_all(self) -> None:
-        self._collector.reset()
+        self._stage = "calibrate"
+        self._collector = self._cal_collector
+        self._cal_collector.reset()
+        self._test_collector.reset()
+        self._fitted_estimator = None
+        self._train_clean = []
         self._latest_report = None
+        self._latest_held_out = None
+        self._skip_test_btn.hide()
         self._status_text = "Restarted 9-point calibration. Look at Top-Left and hold Space."
         self._refresh_labels()
         self.update()
 
     def _advance_or_fit(self) -> None:
-        if self._collector.target_sample_count() < self._cfg.min_samples_per_target:
+        if self._collector.target_sample_count() < self._collector.min_samples_per_target:
             self._status_text = (
-                f"Need at least {self._cfg.min_samples_per_target} clean samples on "
+                f"Need at least {self._collector.min_samples_per_target} clean samples on "
                 f"{self._collector.current_target.label} before advancing."
             )
             self._refresh_labels()
@@ -196,16 +257,19 @@ class CalibrationWindow(QWidget):
             self.update()
             return
 
-        self.finish_and_fit()
+        if self._stage == "calibrate":
+            self.finish_and_fit()
+        else:
+            self.finish_held_out_test()
 
     def finish_and_fit(self) -> None:
         """Fit GazeEstimator and validate on held-out calibration targets."""
-        clean, warnings = self._collector.build_clean_dataset()
+        clean, warnings = self._cal_collector.build_clean_dataset()
         screen = QApplication.primaryScreen()
         geo = screen.geometry() if screen is not None else self.geometry()
         est, report = GazeEstimator.fit_and_evaluate(
             samples=clean,
-            targets=self._collector.targets,
+            targets=self._cal_collector.targets,
             screen_width_px=max(1, geo.width()),
             screen_height_px=max(1, geo.height()),
             config=self._cfg,
@@ -213,6 +277,21 @@ class CalibrationWindow(QWidget):
         self._latest_report = report
 
         if est is not None and report.quality_passed:
+            self._fitted_estimator = est
+            self._train_clean = clean
+            if self._enable_held_out_test:
+                self._stage = "held_out_test"
+                self._collector = self._test_collector
+                self._test_collector.reset()
+                self._skip_test_btn.show()
+                self._status_text = (
+                    f"CV passed ({report.model_name}, {report.mean_error_px:.0f} px). "
+                    "Now look at the 5 unseen amber test dots and hold Space to measure true accuracy."
+                )
+                self._refresh_labels()
+                self.update()
+                return
+
             self.hide()
             self._on_completed(est, report)
             return
@@ -226,6 +305,40 @@ class CalibrationWindow(QWidget):
         self._refresh_labels()
         self.update()
 
+    def finish_held_out_test(self) -> None:
+        """Evaluate the fitted model on the 5 unseen interior test targets."""
+        if self._fitted_estimator is None or self._latest_report is None:
+            return
+        test_clean, _ = self._test_collector.build_clean_dataset()
+        screen = QApplication.primaryScreen()
+        geo = screen.geometry() if screen is not None else self.geometry()
+        w, h = max(1, geo.width()), max(1, geo.height())
+
+        held_out = self._fitted_estimator.evaluate_held_out(
+            samples=test_clean,
+            targets=self._test_collector.targets,
+            screen_width_px=w,
+            screen_height_px=h,
+        )
+        self._latest_held_out = held_out
+        self.hide()
+        self._on_completed(self._fitted_estimator, self._latest_report)
+        if self._on_held_out_completed is not None:
+            self._on_held_out_completed(held_out, self._train_clean, test_clean, w, h)
+
+    def _skip_held_out_test(self) -> None:
+        if self._fitted_estimator is None or self._latest_report is None:
+            return
+        screen = QApplication.primaryScreen()
+        geo = screen.geometry() if screen is not None else self.geometry()
+        w, h = max(1, geo.width()), max(1, geo.height())
+        empty_eval = self._fitted_estimator.evaluate_held_out([], self._test_collector.targets, w, h)
+        self._latest_held_out = empty_eval
+        self.hide()
+        self._on_completed(self._fitted_estimator, self._latest_report)
+        if self._on_held_out_completed is not None:
+            self._on_held_out_completed(empty_eval, self._train_clean, [], w, h)
+
     def _cancel(self) -> None:
         self._collector.end_confirmation()
         self.hide()
@@ -234,10 +347,12 @@ class CalibrationWindow(QWidget):
     def _refresh_labels(self) -> None:
         target = self._collector.current_target
         count = self._collector.target_sample_count()
+        total_targets = len(self._collector.targets)
         state = "CAPTURING" if self._collector.is_confirming else "READY"
+        phase_title = "9-Point Calibration" if self._stage == "calibrate" else "5-Point Unseen Test"
         self._header.setText(
-            f"9-Point Calibration • Target {target.index + 1}/9: {target.label} "
-            f"({count}/{self._cfg.samples_per_target}) • [{state}]"
+            f"{phase_title} • Target {target.index + 1}/{total_targets}: {target.label} "
+            f"({count}/{self._collector.samples_per_target}) • [{state}]"
         )
         self._info.setText(self._status_text)
 
@@ -272,10 +387,15 @@ class CalibrationWindow(QWidget):
         for target in self._collector.targets:
             px = int(round(target.norm_x * w))
             py = int(round(target.norm_y * h))
-            done = self._collector.target_sample_count(target.index) >= self._cfg.min_samples_per_target
+            done = self._collector.target_sample_count(target.index) >= self._collector.min_samples_per_target
 
             if target.index == active_idx:
-                ring_color = QColor("#34D399") if self._collector.is_confirming else QColor("#38BDF8")
+                if self._collector.is_confirming:
+                    ring_color = QColor("#34D399")
+                elif self._stage == "held_out_test":
+                    ring_color = QColor("#F59E0B")
+                else:
+                    ring_color = QColor("#38BDF8")
                 painter.setPen(QPen(ring_color, 3))
                 painter.setBrush(QColor(ring_color.red(), ring_color.green(), ring_color.blue(), 55))
                 painter.drawEllipse(px - 22, py - 22, 44, 44)

@@ -34,6 +34,15 @@ _TARGET_LABELS = (
 )
 
 
+_TEST_TARGETS: tuple[tuple[str, float, float], ...] = (
+    ("Test Upper-Left", 0.28, 0.28),
+    ("Test Upper-Right", 0.72, 0.28),
+    ("Test Upper-Mid", 0.50, 0.30),
+    ("Test Lower-Left", 0.28, 0.72),
+    ("Test Lower-Right", 0.72, 0.72),
+)
+
+
 def generate_nine_point_targets(margin_norm: float = 0.10) -> tuple[CalibrationTarget, ...]:
     """Generate the canonical 3x3 normalized screen calibration grid."""
     m = max(0.04, min(0.25, float(margin_norm)))
@@ -52,6 +61,14 @@ def generate_nine_point_targets(margin_norm: float = 0.10) -> tuple[CalibrationT
             )
             idx += 1
     return tuple(targets)
+
+
+def generate_five_point_test_targets() -> tuple[CalibrationTarget, ...]:
+    """Generate 5 unseen interior test targets distinct from the 9 calibration grid points."""
+    return tuple(
+        CalibrationTarget(index=idx, label=label, norm_x=x, norm_y=y)
+        for idx, (label, x, y) in enumerate(_TEST_TARGETS)
+    )
 
 
 def filter_target_outliers(
@@ -85,10 +102,15 @@ class CalibrationCollector:
         self,
         config: CalibrationConfig | None = None,
         min_confidence: float = 0.55,
+        targets: Optional[tuple[CalibrationTarget, ...]] = None,
+        samples_per_target: Optional[int] = None,
+        min_samples_per_target: Optional[int] = None,
     ) -> None:
         self._cfg = config or CalibrationConfig()
         self._min_confidence = min_confidence
-        self._targets = generate_nine_point_targets(self._cfg.margin_norm)
+        self._targets = targets if targets is not None else generate_nine_point_targets(self._cfg.margin_norm)
+        self._samples_per_target = samples_per_target or self._cfg.samples_per_target
+        self._min_samples_per_target = min_samples_per_target or self._cfg.min_samples_per_target
         self._current_idx: int = 0
         self._confirming: bool = False
         self._confirm_started_at: Optional[float] = None
@@ -115,9 +137,17 @@ class CalibrationCollector:
     @property
     def is_complete(self) -> bool:
         return all(
-            len(self._samples_by_target[t.index]) >= self._cfg.min_samples_per_target
+            len(self._samples_by_target[t.index]) >= self._min_samples_per_target
             for t in self._targets
         )
+
+    @property
+    def samples_per_target(self) -> int:
+        return self._samples_per_target
+
+    @property
+    def min_samples_per_target(self) -> int:
+        return self._min_samples_per_target
 
     def target_sample_count(self, target_index: Optional[int] = None) -> int:
         idx = self._current_idx if target_index is None else target_index
@@ -169,7 +199,7 @@ class CalibrationCollector:
             return (False, "Non-finite feature values")
 
         bucket = self._samples_by_target[self._current_idx]
-        if len(bucket) >= self._cfg.samples_per_target:
+        if len(bucket) >= self._samples_per_target:
             return (False, "Target sample quota reached")
 
         target = self.current_target
@@ -192,9 +222,9 @@ class CalibrationCollector:
         for target in self._targets:
             raw = self._samples_by_target[target.index]
             filtered = filter_target_outliers(raw, max_mad_z=self._cfg.max_feature_mad_z)
-            if len(filtered) < self._cfg.min_samples_per_target:
+            if len(filtered) < self._min_samples_per_target:
                 warnings.append(
-                    f"{target.label}: only {len(filtered)}/{self._cfg.min_samples_per_target} valid samples"
+                    f"{target.label}: only {len(filtered)}/{self._min_samples_per_target} valid samples"
                 )
             clean.extend(filtered)
         return (clean, warnings)
@@ -282,3 +312,90 @@ class CalibrationStore:
             self._path.unlink()
             return True
         return False
+
+
+@dataclass(frozen=True)
+class CalibrationTrace:
+    """Anonymized feature-only calibration + unseen test trace (zero raw images)."""
+
+    schema_version: int
+    feature_names: tuple[str, ...]
+    screen_width_px: int
+    screen_height_px: int
+    calibration_samples: list[CalibrationSample]
+    test_samples: list[CalibrationSample]
+    saved_at_utc: str
+
+
+class CalibrationTraceStore:
+    """Saves and loads feature-only calibration/evaluation traces for offline benchmarking."""
+
+    def __init__(self, path: str | Path) -> None:
+        self._path = Path(path)
+
+    @property
+    def path(self) -> Path:
+        return self._path
+
+    def save(
+        self,
+        calibration_samples: list[CalibrationSample],
+        test_samples: list[CalibrationSample],
+        screen_width_px: int,
+        screen_height_px: int,
+    ) -> Path:
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "schema_version": FEATURE_SCHEMA_VERSION,
+            "feature_names": list(FEATURE_NAMES),
+            "screen_width_px": int(screen_width_px),
+            "screen_height_px": int(screen_height_px),
+            "saved_at_utc": datetime.now(timezone.utc).isoformat(),
+            "calibration_samples": [asdict(s) for s in calibration_samples],
+            "test_samples": [asdict(s) for s in test_samples],
+        }
+        self._path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        return self._path
+
+    def load(self) -> Optional[CalibrationTrace]:
+        if not self._path.exists():
+            return None
+        try:
+            raw = json.loads(self._path.read_text(encoding="utf-8"))
+            if int(raw.get("schema_version", -1)) != FEATURE_SCHEMA_VERSION:
+                return None
+            if tuple(raw.get("feature_names", ())) != FEATURE_NAMES:
+                return None
+            cal = [
+                CalibrationSample(
+                    target_index=int(item["target_index"]),
+                    target_x=float(item["target_x"]),
+                    target_y=float(item["target_y"]),
+                    features=tuple(float(v) for v in item["features"]),
+                    timestamp=float(item["timestamp"]),
+                    confidence=float(item["confidence"]),
+                )
+                for item in raw.get("calibration_samples", ())
+            ]
+            tst = [
+                CalibrationSample(
+                    target_index=int(item["target_index"]),
+                    target_x=float(item["target_x"]),
+                    target_y=float(item["target_y"]),
+                    features=tuple(float(v) for v in item["features"]),
+                    timestamp=float(item["timestamp"]),
+                    confidence=float(item["confidence"]),
+                )
+                for item in raw.get("test_samples", ())
+            ]
+            return CalibrationTrace(
+                schema_version=int(raw["schema_version"]),
+                feature_names=tuple(raw["feature_names"]),
+                screen_width_px=int(raw.get("screen_width_px", 1536)),
+                screen_height_px=int(raw.get("screen_height_px", 864)),
+                calibration_samples=cal,
+                test_samples=tst,
+                saved_at_utc=str(raw.get("saved_at_utc", "")),
+            )
+        except Exception:
+            return None

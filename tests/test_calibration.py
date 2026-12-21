@@ -11,6 +11,8 @@ from eyecontrol.core.events import (
 from eyecontrol.gaze.calibration import (
     CalibrationCollector,
     CalibrationStore,
+    CalibrationTraceStore,
+    generate_five_point_test_targets,
     generate_nine_point_targets,
 )
 from eyecontrol.vision.features import FEATURE_NAMES
@@ -143,3 +145,32 @@ def test_calibration_store_save_load_and_delete(tmp_path: Path) -> None:
     assert store.delete() is True
     assert not store.exists()
     assert store.delete() is False
+
+
+def test_five_point_test_targets_and_trace_store_roundtrip(tmp_path: Path) -> None:
+    cal_targets = generate_nine_point_targets(margin_norm=0.10)
+    test_targets = generate_five_point_test_targets()
+    assert len(test_targets) == 5
+    cal_coords = {(t.norm_x, t.norm_y) for t in cal_targets}
+    assert all((t.norm_x, t.norm_y) not in cal_coords for t in test_targets)
+
+    trace_store = CalibrationTraceStore(tmp_path / "trace.json")
+    s_cal = _tracking_sample(1.0, iris_x=0.2, iris_y=0.2)
+    s_tst = _tracking_sample(2.0, iris_x=0.7, iris_y=0.3)
+
+    c_cal = CalibrationCollector(targets=cal_targets, samples_per_target=6, min_samples_per_target=1)
+    c_cal.begin_confirmation(0.0)
+    assert c_cal.add_sample(s_cal)[0]
+    cal_clean, _ = c_cal.build_clean_dataset()
+
+    c_tst = CalibrationCollector(targets=test_targets, samples_per_target=6, min_samples_per_target=1)
+    c_tst.begin_confirmation(0.0)
+    assert c_tst.add_sample(s_tst)[0]
+    tst_clean, _ = c_tst.build_clean_dataset()
+
+    trace_store.save(cal_clean, tst_clean, 1536, 864)
+    loaded = trace_store.load()
+    assert loaded is not None
+    assert len(loaded.calibration_samples) == 1
+    assert len(loaded.test_samples) == 1
+    assert loaded.screen_width_px == 1536
