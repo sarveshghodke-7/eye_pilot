@@ -7,6 +7,7 @@ from typing import Any, Optional
 
 import numpy as np
 from sklearn.linear_model import Ridge
+from sklearn.metrics import r2_score
 from sklearn.model_selection import LeaveOneGroupOut
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import PolynomialFeatures, StandardScaler
@@ -17,6 +18,7 @@ from eyecontrol.core.events import (
     CalibrationSample,
     CalibrationTarget,
     CalibrationTargetMetrics,
+    HeldOutEvaluationResult,
 )
 
 
@@ -63,18 +65,28 @@ class GazeEstimator:
         self,
         degree: int = 1,
         alpha: float = 4.0,
-        feature_count: int = 6,
+        feature_indices: tuple[int, ...] = (0, 1, 2, 3, 4, 5),
+        model_name: str = "iris_linear_ridge",
         report: Optional[CalibrationReport] = None,
     ) -> None:
         self._degree = degree
         self._alpha = alpha
-        self._feature_count = feature_count
+        self._feature_indices = tuple(feature_indices)
+        self._model_name = model_name
         self._pipeline: Optional[Pipeline] = None
         self._report = report
 
     @property
     def is_fitted(self) -> bool:
         return self._pipeline is not None
+
+    @property
+    def model_name(self) -> str:
+        return self._model_name
+
+    @property
+    def feature_indices(self) -> tuple[int, ...]:
+        return self._feature_indices
 
     @property
     def report(self) -> Optional[CalibrationReport]:
@@ -118,28 +130,35 @@ class GazeEstimator:
         groups = np.asarray([s.target_index for s in samples], dtype=np.int64)
 
         n_cols = x.shape[1]
-        iris_cols = min(6, n_cols)
-        candidates: list[tuple[str, int, float, int]] = [
-            ("iris_linear_ridge", 1, cfg.ridge_alpha, iris_cols),
-            ("iris_poly2_ridge", 2, cfg.ridge_alpha, iris_cols),
+        iris_idx = tuple(range(min(6, n_cols)))
+        candidates: list[tuple[str, int, float, tuple[int, ...]]] = [
+            ("iris_linear_ridge", 1, cfg.ridge_alpha, iris_idx),
+            ("iris_poly2_ridge", 2, cfg.ridge_alpha, iris_idx),
         ]
-        if n_cols > iris_cols:
-            candidates.append(("iris_head_linear_ridge", 1, max(cfg.ridge_alpha, 5.0), n_cols))
+        if n_cols >= 10:
+            app_idx = (6, 7, 8, 9)
+            app_iris_idx = tuple(range(10))
+            candidates.append(("appearance_linear_ridge", 1, cfg.ridge_alpha, app_idx))
+            candidates.append(("appearance_iris_linear_ridge", 1, cfg.ridge_alpha, app_iris_idx))
+        if n_cols >= 12:
+            candidates.append(("fused_head_linear_ridge", 1, max(cfg.ridge_alpha, 5.0), tuple(range(12))))
+        elif n_cols > 6:
+            candidates.append(("iris_head_linear_ridge", 1, max(cfg.ridge_alpha, 5.0), tuple(range(n_cols))))
 
         logo = LeaveOneGroupOut()
         best_name = "iris_linear_ridge"
         best_deg = 1
         best_alpha = cfg.ridge_alpha
-        best_cols = iris_cols
+        best_indices = iris_idx
         best_preds: Optional[np.ndarray] = None
         best_mean_err = float("inf")
 
-        for name, deg, alpha, cols in candidates:
-            x_sub = x[:, :cols]
-            min_scale = np.full(cols, 0.025, dtype=np.float64)
-            if cols > iris_cols:
-                # Prevent tiny calibration head-pose variance from exploding weights.
-                min_scale[iris_cols:] = 0.15
+        for name, deg, alpha, indices in candidates:
+            x_sub = x[:, list(indices)]
+            min_scale = np.array(
+                [0.15 if idx >= 10 else (0.04 if idx in (6, 7) else 0.025) for idx in indices],
+                dtype=np.float64,
+            )
 
             preds = np.zeros_like(y)
             for train_idx, test_idx in logo.split(x_sub, y, groups):
@@ -154,7 +173,7 @@ class GazeEstimator:
                 best_name = name
                 best_deg = deg
                 best_alpha = alpha
-                best_cols = cols
+                best_indices = indices
                 best_preds = clipped
 
         assert best_preds is not None
@@ -219,15 +238,93 @@ class GazeEstimator:
         if not quality_passed:
             return (None, report)
 
-        x_best = x[:, :best_cols]
-        min_scale_best = np.full(best_cols, 0.025, dtype=np.float64)
-        if best_cols > iris_cols:
-            min_scale_best[iris_cols:] = 0.15
+        x_best = x[:, list(best_indices)]
+        min_scale_best = np.array(
+            [0.15 if idx >= 10 else (0.04 if idx in (6, 7) else 0.025) for idx in best_indices],
+            dtype=np.float64,
+        )
 
         final_pipe = _fit_floored_pipeline(x_best, y, best_deg, best_alpha, min_scale_best)
-        est = cls(degree=best_deg, alpha=best_alpha, feature_count=best_cols, report=report)
+        est = cls(
+            degree=best_deg,
+            alpha=best_alpha,
+            feature_indices=best_indices,
+            model_name=best_name,
+            report=report,
+        )
         est._pipeline = final_pipe
         return (est, report)
+
+    def evaluate_held_out(
+        self,
+        samples: list[CalibrationSample],
+        targets: tuple[CalibrationTarget, ...],
+        screen_width_px: int = 1536,
+        screen_height_px: int = 864,
+    ) -> HeldOutEvaluationResult:
+        """Evaluate the fitted model on unseen held-out target samples."""
+        if self._pipeline is None or not samples:
+            return HeldOutEvaluationResult(
+                model_name=self._model_name,
+                sample_count=len(samples),
+                target_count=0,
+                mean_error_norm=1.0,
+                median_error_norm=1.0,
+                p95_error_norm=1.0,
+                mean_error_px=float(max(screen_width_px, screen_height_px)),
+                median_error_px=float(max(screen_width_px, screen_height_px)),
+                r2_x=0.0,
+                r2_y=0.0,
+            )
+
+        target_map = {t.index: t for t in targets}
+        x = np.asarray([[s.features[i] for i in self._feature_indices] for s in samples], dtype=np.float64)
+        y = np.asarray([[s.target_x, s.target_y] for s in samples], dtype=np.float64)
+        groups = np.asarray([s.target_index for s in samples], dtype=np.int64)
+
+        preds = np.clip(self._pipeline.predict(x), 0.0, 1.0)
+        errs_norm = np.linalg.norm(preds - y, axis=1)
+        px_diffs = np.column_stack(
+            [
+                (preds[:, 0] - y[:, 0]) * float(screen_width_px),
+                (preds[:, 1] - y[:, 1]) * float(screen_height_px),
+            ]
+        )
+        errs_px = np.linalg.norm(px_diffs, axis=1)
+
+        r2_x = float(r2_score(y[:, 0], preds[:, 0])) if len(np.unique(y[:, 0])) > 1 else 0.0
+        r2_y = float(r2_score(y[:, 1], preds[:, 1])) if len(np.unique(y[:, 1])) > 1 else 0.0
+
+        unique_groups = sorted({int(g) for g in groups})
+        per_target: list[CalibrationTargetMetrics] = []
+        for g in unique_groups:
+            mask = groups == g
+            t = target_map.get(g)
+            per_target.append(
+                CalibrationTargetMetrics(
+                    target_index=g,
+                    label=t.label if t is not None else f"Test-{g}",
+                    target_x=t.norm_x if t is not None else float(y[mask, 0][0]),
+                    target_y=t.norm_y if t is not None else float(y[mask, 1][0]),
+                    sample_count=int(np.sum(mask)),
+                    mean_error_norm=round(float(np.mean(errs_norm[mask])), 4),
+                    mean_error_px=round(float(np.mean(errs_px[mask])), 1),
+                )
+            )
+
+        return HeldOutEvaluationResult(
+            model_name=self._model_name,
+            sample_count=len(samples),
+            target_count=len(unique_groups),
+            mean_error_norm=round(float(np.mean(errs_norm)), 4),
+            median_error_norm=round(float(np.median(errs_norm)), 4),
+            p95_error_norm=round(float(np.percentile(errs_norm, 95)), 4),
+            mean_error_px=round(float(np.mean(errs_px)), 1),
+            median_error_px=round(float(np.median(errs_px)), 1),
+            r2_x=round(r2_x, 3),
+            r2_y=round(r2_y, 3),
+            per_target=tuple(per_target),
+        )
 
     def predict(
         self,
@@ -235,9 +332,11 @@ class GazeEstimator:
         base_confidence: float = 0.85,
     ) -> Optional[tuple[float, float, float]]:
         """Predict (norm_x, norm_y, confidence) or return None if unfit/invalid input."""
-        if self._pipeline is None or len(feature_vector) < self._feature_count:
+        if self._pipeline is None or not self._feature_indices:
             return None
-        sub_vec = feature_vector[: self._feature_count]
+        if len(feature_vector) <= max(self._feature_indices):
+            return None
+        sub_vec = [feature_vector[i] for i in self._feature_indices]
         if not all(math.isfinite(v) for v in sub_vec):
             return None
 
@@ -261,9 +360,10 @@ class GazeEstimator:
         scaler: StandardScaler = self._pipeline.named_steps["scaler"]
         ridge: Ridge = self._pipeline.named_steps["ridge"]
         return {
+            "model_name": self._model_name,
             "degree": self._degree,
             "alpha": self._alpha,
-            "feature_count": self._feature_count,
+            "feature_indices": list(self._feature_indices),
             "n_features_in": int(scaler.n_features_in_),
             "scaler_mean": scaler.mean_.tolist(),
             "scaler_scale": scaler.scale_.tolist(),
@@ -281,7 +381,13 @@ class GazeEstimator:
         degree = int(payload["degree"])
         alpha = float(payload["alpha"])
         n_features = int(payload["n_features_in"])
-        feature_count = int(payload.get("feature_count", n_features))
+        raw_indices = payload.get("feature_indices")
+        feature_indices = (
+            tuple(int(i) for i in raw_indices)
+            if raw_indices is not None
+            else tuple(range(int(payload.get("feature_count", n_features))))
+        )
+        model_name = str(payload.get("model_name", report.model_name if report else "ridge"))
 
         pipe = _make_empty_pipeline(degree, alpha)
         scaler: StandardScaler = pipe.named_steps["scaler"]
@@ -300,6 +406,12 @@ class GazeEstimator:
         ridge.intercept_ = np.asarray(payload["ridge_intercept"], dtype=np.float64)
         ridge.n_features_in_ = ridge.coef_.shape[1]
 
-        est = cls(degree=degree, alpha=alpha, feature_count=feature_count, report=report)
+        est = cls(
+            degree=degree,
+            alpha=alpha,
+            feature_indices=feature_indices,
+            model_name=model_name,
+            report=report,
+        )
         est._pipeline = pipe
         return est

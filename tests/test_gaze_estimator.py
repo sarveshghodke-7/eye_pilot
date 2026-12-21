@@ -64,6 +64,36 @@ def test_gaze_estimator_fits_and_reports_held_out_accuracy() -> None:
     assert p3 is not None
     assert p3[2] >= 0.55
 
+    # Unseen 5-point held-out evaluation reports R2 and pixel errors
+    test_targets = generate_nine_point_targets(margin_norm=0.25)
+    test_samples = [
+        CalibrationSample(
+            target_index=t.index,
+            target_x=t.norm_x,
+            target_y=t.norm_y,
+            features=(
+                0.30 + 0.40 * t.norm_x,
+                0.32 + 0.36 * t.norm_y,
+                0.30 + 0.40 * t.norm_x,
+                0.32 + 0.36 * t.norm_y,
+                0.30 + 0.40 * t.norm_x,
+                0.32 + 0.36 * t.norm_y,
+                0.0,
+                0.0,
+                t.norm_x,
+                t.norm_y,
+                0.0,
+                0.0,
+            ),
+            timestamp=float(t.index),
+            confidence=0.9,
+        )
+        for t in test_targets
+    ]
+    held = est.evaluate_held_out(test_samples, test_targets, 1536, 864)
+    assert held.r2_x > 0.90 and held.r2_y > 0.90
+    assert held.mean_error_norm < 0.05
+
 
 def test_gaze_estimator_rejects_poor_or_random_calibration() -> None:
     rng = np.random.default_rng(7)
