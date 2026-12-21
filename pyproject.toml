@@ -16,6 +16,7 @@ dependencies = [
     "PySide6>=6.7.0",
     "pydantic>=2.7.0",
     "pywinauto>=0.6.8",
+    "onnxruntime>=1.19.0",
 ]
 
 [project.optional-dependencies]

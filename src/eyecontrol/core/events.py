@@ -131,6 +131,23 @@ class CalibrationReport:
 
 
 @dataclass(frozen=True)
+class HeldOutEvaluationResult:
+    """Metrics measured on unseen held-out test targets after calibration."""
+
+    model_name: str
+    sample_count: int
+    target_count: int
+    mean_error_norm: float
+    median_error_norm: float
+    p95_error_norm: float
+    mean_error_px: float
+    median_error_px: float
+    r2_x: float
+    r2_y: float
+    per_target: tuple[CalibrationTargetMetrics, ...] = ()
+
+
+@dataclass(frozen=True)
 class TargetBounds:
     """Screen-space bounding rectangle in physical/logical pixels."""
 

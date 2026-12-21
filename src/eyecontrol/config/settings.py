@@ -71,6 +71,19 @@ class ActionPolicyConfig(BaseModel):
     allow_close_window: bool = Field(default=False)
 
 
+class AppearanceGazeConfig(BaseModel):
+    """Configuration for optional pretrained ONNX appearance gaze estimation."""
+
+    enabled: bool = Field(default=True)
+    model_path: str = Field(default="models/mobilenetv2_gaze.onnx")
+    input_size: int = Field(default=448, ge=112, le=640)
+    face_crop_margin: float = Field(default=0.22, ge=0.05, le=0.6)
+    bins: int = Field(default=90, ge=10, le=360)
+    bin_width_deg: float = Field(default=4.0, gt=0.1, le=20.0)
+    angle_offset_deg: float = Field(default=180.0)
+    run_every_n_frames: int = Field(default=1, ge=1, le=5)
+
+
 class CalibrationConfig(BaseModel):
     """Configuration for 9-point gaze calibration and held-out validation."""
 
@@ -128,6 +141,7 @@ class EyeControlSettings(BaseModel):
     blink: BlinkConfig = Field(default_factory=BlinkConfig)
     zones: GazeZoneConfig = Field(default_factory=GazeZoneConfig)
     calibration: CalibrationConfig = Field(default_factory=CalibrationConfig)
+    appearance_gaze: AppearanceGazeConfig = Field(default_factory=AppearanceGazeConfig)
     filtering: FilterConfig = Field(default_factory=FilterConfig)
     targets: TargetConfig = Field(default_factory=TargetConfig)
     policy: ActionPolicyConfig = Field(default_factory=ActionPolicyConfig)
@@ -136,6 +150,7 @@ class EyeControlSettings(BaseModel):
     min_tracking_confidence: float = Field(default=0.55, ge=0.1, le=0.99)
     model_path: str = Field(default="models/face_landmarker.task")
     calibration_path: str = Field(default="calibration/gaze_calibration.json")
+    calibration_trace_path: str = Field(default="calibration/calibration_trace.json")
     event_log_path: str = Field(default="logs/events.jsonl")
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = Field(default="INFO")
     save_raw_video: bool = Field(
