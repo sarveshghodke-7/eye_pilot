@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from eyecontrol.vision.appearance_gaze import AppearanceGazePrediction
 from eyecontrol.vision.face_tracker import FaceObservation, FaceTracker, FaceTrackerError
 from eyecontrol.vision.features import (
     FEATURE_NAMES,
@@ -100,4 +101,32 @@ def test_feature_extractor_mirror_horizontal_flips_lr() -> None:
     unmirrored = FeatureExtractor(mirror_horizontal=False, include_window_title=False).extract(obs)
     assert mirrored.gaze_x < 0.5
     assert unmirrored.gaze_x > 0.5
+    assert mirrored.has_appearance_gaze is False
+
+
+def test_feature_extractor_uses_appearance_pred_and_keeps_droop_gaze_valid() -> None:
+    ext = FeatureExtractor(mirror_horizontal=True, include_window_title=False)
+    mat = np.eye(4, dtype=np.float64)
+    mat[1, 3] = -9.0
+    mat[2, 3] = -55.0
+    obs = FaceObservation(
+        timestamp=2.0,
+        face_detected=True,
+        landmarks=_synthetic_landmarks(iris_x_ratio=0.5, iris_y_ratio=0.5),
+        # Slight eyelid droop when looking toward bottom taskbar (below close_threshold=0.55)
+        blendshapes={"eyeBlinkLeft": 0.48, "eyeBlinkRight": 0.49},
+        transformation_matrix=mat,
+    )
+    pred = AppearanceGazePrediction(
+        pitch_deg=-10.0,
+        yaw_deg=12.0,
+        pitch_rad=-0.1745,
+        yaw_rad=0.2094,
+        confidence=0.90,
+    )
+    sample = ext.extract(obs, appearance_pred=pred)
+    assert sample.has_appearance_gaze is True
+    assert sample.gaze_valid is True
+    assert sample.gaze_x > 0.60
+    assert sample.gaze_y > 0.60
 

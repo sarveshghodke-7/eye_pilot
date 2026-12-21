@@ -30,7 +30,7 @@ def _safe_corr(a: np.ndarray, b: np.ndarray) -> float:
     return 0.0 if np.isnan(val) else round(val, 4)
 
 
-def evaluate_trace(trace: CalibrationTrace, ridge_alpha: float = 4.0) -> dict[str, Any]:
+def evaluate_trace(trace: CalibrationTrace, ridge_alpha: float = 2.0) -> dict[str, Any]:
     """Benchmark candidate gaze models and feature correlations on a CalibrationTrace."""
     x_cal = np.asarray([s.features for s in trace.calibration_samples], dtype=np.float64)
     y_cal = np.asarray([[s.target_x, s.target_y] for s in trace.calibration_samples], dtype=np.float64)
@@ -49,15 +49,19 @@ def evaluate_trace(trace: CalibrationTrace, ridge_alpha: float = 4.0) -> dict[st
         }
 
     n_cols = x_cal.shape[1]
+    base_alpha = max(0.5, float(ridge_alpha))
     candidates: list[tuple[str, int, float, tuple[int, ...]]] = [
-        ("iris_linear_ridge", 1, ridge_alpha, tuple(range(min(6, n_cols)))),
-        ("iris_poly2_ridge", 2, ridge_alpha, tuple(range(min(6, n_cols)))),
+        ("iris_linear_ridge", 1, base_alpha, tuple(range(min(6, n_cols)))),
     ]
+    if n_cols >= 6:
+        candidates.append(("avg_iris_poly2_ridge", 2, max(base_alpha * 3.0, 10.0), (4, 5)))
     if n_cols >= 10:
-        candidates.append(("appearance_linear_ridge", 1, ridge_alpha, (6, 7, 8, 9)))
-        candidates.append(("appearance_iris_linear_ridge", 1, ridge_alpha, tuple(range(10))))
+        candidates.append(("appearance_linear_ridge", 1, base_alpha, (6, 7, 8, 9)))
+        candidates.append(("appearance_iris_linear_ridge", 1, base_alpha, tuple(range(10))))
+        candidates.append(("fused_compact_linear_ridge", 1, base_alpha, (4, 5, 6, 7, 8, 9)))
     if n_cols >= 12:
-        candidates.append(("fused_head_linear_ridge", 1, max(ridge_alpha, 5.0), tuple(range(12))))
+        candidates.append(("fused_head_compact_linear_ridge", 1, max(base_alpha, 2.5), (4, 5, 6, 7, 8, 9, 10, 11)))
+        candidates.append(("fused_head_linear_ridge", 1, max(base_alpha, 3.0), tuple(range(12))))
 
     has_test = len(trace.test_samples) >= 3
     if has_test:
@@ -73,7 +77,7 @@ def evaluate_trace(trace: CalibrationTrace, ridge_alpha: float = 4.0) -> dict[st
     for name, deg, alpha, indices in candidates:
         x_sub = x_cal[:, list(indices)]
         min_scale = np.array(
-            [0.15 if idx >= 10 else (0.04 if idx in (6, 7) else 0.025) for idx in indices],
+            [0.04 if idx >= 10 else (0.04 if idx in (8, 9) else (0.025 if idx in (6, 7) else 0.020)) for idx in indices],
             dtype=np.float64,
         )
 

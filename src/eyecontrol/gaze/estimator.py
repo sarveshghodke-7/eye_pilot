@@ -131,24 +131,31 @@ class GazeEstimator:
 
         n_cols = x.shape[1]
         iris_idx = tuple(range(min(6, n_cols)))
+        base_alpha = max(0.5, float(cfg.ridge_alpha))
         candidates: list[tuple[str, int, float, tuple[int, ...]]] = [
-            ("iris_linear_ridge", 1, cfg.ridge_alpha, iris_idx),
-            ("iris_poly2_ridge", 2, cfg.ridge_alpha, iris_idx),
+            ("iris_linear_ridge", 1, base_alpha, iris_idx),
         ]
+        if n_cols >= 6:
+            # Compact 2D average-iris quadratic (5 terms) avoids 27-term overfitting on 9 dots.
+            candidates.append(("avg_iris_poly2_ridge", 2, max(base_alpha * 3.0, 10.0), (4, 5)))
         if n_cols >= 10:
             app_idx = (6, 7, 8, 9)
             app_iris_idx = tuple(range(10))
-            candidates.append(("appearance_linear_ridge", 1, cfg.ridge_alpha, app_idx))
-            candidates.append(("appearance_iris_linear_ridge", 1, cfg.ridge_alpha, app_iris_idx))
+            compact_idx = (4, 5, 6, 7, 8, 9)
+            candidates.append(("appearance_linear_ridge", 1, base_alpha, app_idx))
+            candidates.append(("appearance_iris_linear_ridge", 1, base_alpha, app_iris_idx))
+            candidates.append(("fused_compact_linear_ridge", 1, base_alpha, compact_idx))
         if n_cols >= 12:
-            candidates.append(("fused_head_linear_ridge", 1, max(cfg.ridge_alpha, 5.0), tuple(range(12))))
+            head_compact_idx = (4, 5, 6, 7, 8, 9, 10, 11)
+            candidates.append(("fused_head_compact_linear_ridge", 1, max(base_alpha, 2.5), head_compact_idx))
+            candidates.append(("fused_head_linear_ridge", 1, max(base_alpha, 3.0), tuple(range(12))))
         elif n_cols > 6:
-            candidates.append(("iris_head_linear_ridge", 1, max(cfg.ridge_alpha, 5.0), tuple(range(n_cols))))
+            candidates.append(("iris_head_linear_ridge", 1, max(base_alpha, 3.0), tuple(range(n_cols))))
 
         logo = LeaveOneGroupOut()
         best_name = "iris_linear_ridge"
         best_deg = 1
-        best_alpha = cfg.ridge_alpha
+        best_alpha = base_alpha
         best_indices = iris_idx
         best_preds: Optional[np.ndarray] = None
         best_mean_err = float("inf")
@@ -156,7 +163,7 @@ class GazeEstimator:
         for name, deg, alpha, indices in candidates:
             x_sub = x[:, list(indices)]
             min_scale = np.array(
-                [0.15 if idx >= 10 else (0.04 if idx in (6, 7) else 0.025) for idx in indices],
+                [0.04 if idx >= 10 else (0.04 if idx in (8, 9) else (0.025 if idx in (6, 7) else 0.020)) for idx in indices],
                 dtype=np.float64,
             )
 
@@ -240,7 +247,7 @@ class GazeEstimator:
 
         x_best = x[:, list(best_indices)]
         min_scale_best = np.array(
-            [0.15 if idx >= 10 else (0.04 if idx in (6, 7) else 0.025) for idx in best_indices],
+            [0.04 if idx >= 10 else (0.04 if idx in (8, 9) else (0.025 if idx in (6, 7) else 0.020)) for idx in best_indices],
             dtype=np.float64,
         )
 

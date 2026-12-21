@@ -228,14 +228,15 @@ class FeatureExtractor:
                 app_yaw_rad = appearance_pred.yaw_rad
                 app_pitch_rad = appearance_pred.pitch_rad
             else:
-                # Fallback angle approximation when ONNX appearance gaze is unavailable.
-                app_yaw_rad = (0.5 - avg_x) * 0.55
-                app_pitch_rad = (avg_y - 0.45) * 0.45
+                # Fallback angle approximation consistent with Gaze360 (+yaw=right, +pitch=up).
+                app_yaw_rad = (avg_x - 0.50) * 0.65
+                app_pitch_rad = (0.36 - avg_y) * 0.65
 
             proj_x, proj_y = project_gaze_to_screen_plane(
                 gaze_yaw_rad=app_yaw_rad,
                 gaze_pitch_rad=app_pitch_rad,
                 facial_transform=obs.transformation_matrix,
+                mirror_horizontal=self._mirror_horizontal,
             )
 
             feature_vector: tuple[float, ...] = (
@@ -253,18 +254,21 @@ class FeatureExtractor:
                 head_pitch_rad,
             )
 
-            iris_gx = max(0.0, min(1.0, 0.5 + (avg_x - 0.5) * 1.5))
-            iris_gy = max(0.0, min(1.0, 0.5 + (avg_y - 0.45) * 1.6))
+            # Scale uncalibrated iris proxy to match typical laptop eye-corner travel (~+/- 0.05).
+            iris_gx = max(0.0, min(1.0, 0.5 + (avg_x - 0.50) * 7.5))
+            iris_gy = max(0.0, min(1.0, 0.5 + (avg_y - 0.36) * 8.5))
             if appearance_pred is not None:
-                gaze_x = max(0.0, min(1.0, 0.65 * proj_x + 0.35 * iris_gx))
-                gaze_y = max(0.0, min(1.0, 0.65 * proj_y + 0.35 * iris_gy))
+                proj_gx = max(0.0, min(1.0, 0.5 + (proj_x - 0.5) * 1.25))
+                proj_gy = max(0.0, min(1.0, 0.5 + (proj_y - 0.42) * 1.30))
+                gaze_x = max(0.0, min(1.0, 0.72 * proj_gx + 0.28 * iris_gx))
+                gaze_y = max(0.0, min(1.0, 0.72 * proj_gy + 0.28 * iris_gy))
                 base_conf = 0.85 if len(valid_eyes) == 2 else 0.72
                 confidence = min(0.95, max(0.55, 0.6 * base_conf + 0.4 * appearance_pred.confidence))
             else:
                 gaze_x, gaze_y = iris_gx, iris_gy
                 confidence = 0.85 if len(valid_eyes) == 2 else 0.70
 
-            gaze_valid = max(blink_left, blink_right) < 0.45
+            gaze_valid = max(blink_left, blink_right) < 0.55
         else:
             feature_vector = ()
             gaze_x, gaze_y = 0.5, 0.5
@@ -281,6 +285,7 @@ class FeatureExtractor:
             gaze_y=gaze_y,
             gaze_valid=gaze_valid,
             gaze_calibrated=False,
+            has_appearance_gaze=(appearance_pred is not None),
             feature_vector=feature_vector,
             head_yaw_deg=yaw_deg,
             head_pitch_deg=pitch_deg,

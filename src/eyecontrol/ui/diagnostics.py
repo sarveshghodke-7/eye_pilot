@@ -270,7 +270,10 @@ class DiagnosticsWindow(QMainWindow):
 
         gaze_state = zone.value if sample.gaze_valid else "suppressed"
         kind = "calibrated" if sample.gaze_calibrated else "uncalibrated"
-        self._gaze_label.setText(f"x={sample.gaze_x:.2f}, y={sample.gaze_y:.2f} ({gaze_state}, {kind})")
+        src_tag = "ONNX" if sample.has_appearance_gaze else "iris"
+        self._gaze_label.setText(
+            f"x={sample.gaze_x:.2f}, y={sample.gaze_y:.2f} ({gaze_state}, {kind}, {src_tag})"
+        )
         self._head_label.setText(
             f"yaw={sample.head_yaw_deg:+.1f}°, pitch={sample.head_pitch_deg:+.1f}°, roll={sample.head_roll_deg:+.1f}°"
         )

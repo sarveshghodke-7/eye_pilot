@@ -66,6 +66,7 @@ class TrackingSample:
     gaze_y: float  # Normalized [0.0, 1.0] vertical estimate (top=0, bottom=1)
     gaze_valid: bool = True
     gaze_calibrated: bool = False
+    has_appearance_gaze: bool = False
     feature_vector: tuple[float, ...] = ()
     head_yaw_deg: float = 0.0
     head_pitch_deg: float = 0.0

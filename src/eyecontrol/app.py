@@ -62,6 +62,8 @@ from eyecontrol.vision.features import FeatureExtractor, draw_debug_landmarks
 class AppearanceWorker(QThread):
     """Asynchronous background worker running MobileNetV2 ONNX appearance gaze inference."""
 
+    status_note = Signal(str, str)  # (event_type, message)
+
     def __init__(self, settings: EyeControlSettings) -> None:
         super().__init__()
         self._settings = settings
@@ -109,11 +111,20 @@ class AppearanceWorker(QThread):
         if not self._settings.appearance_gaze.enabled:
             return
         model = AppearanceGazeModel(self._settings.appearance_gaze)
-        if not model.open():
-            return
-
-        interval_ms = max(15, int(self._settings.appearance_gaze.inference_interval_ms))
         try:
+            if not model.open():
+                self.status_note.emit(
+                    "appearance_model_unavailable",
+                    f"ONNX gaze model missing or disabled at {self._settings.appearance_gaze.model_path}",
+                )
+                return
+            self.status_note.emit(
+                "appearance_model_ready",
+                f"Loaded ONNX appearance gaze model {self._settings.appearance_gaze.model_path}",
+            )
+            interval_ms = max(
+                10, int(getattr(self._settings.appearance_gaze, "inference_interval_ms", 30))
+            )
             while self._running:
                 if self._paused:
                     self.msleep(80)
@@ -122,7 +133,7 @@ class AppearanceWorker(QThread):
                     job = self._pending
                     self._pending = None
                 if job is None:
-                    self.msleep(20)
+                    self.msleep(15)
                     continue
                 frame_bgr, landmarks, mirror_horizontal = job
                 pred = model.predict_from_bgr(
@@ -132,6 +143,8 @@ class AppearanceWorker(QThread):
                     with self._lock:
                         self._latest = (time.monotonic(), pred)
                 self.msleep(interval_ms)
+        except Exception as exc:
+            self.status_note.emit("appearance_model_error", f"{type(exc).__name__}: {exc}")
         finally:
             model.close()
 
@@ -332,6 +345,7 @@ class EyeControlAppController:
         self._load_persisted_calibration()
 
         self._appearance_worker = AppearanceWorker(settings)
+        self._appearance_worker.status_note.connect(self._on_appearance_status)
         self._worker = VisionWorker(settings, appearance_worker=self._appearance_worker)
         self._worker.sample_ready.connect(self._on_sample)
         self._worker.fatal_error.connect(self._on_fatal_error)
@@ -422,6 +436,9 @@ class EyeControlAppController:
     def _on_target_resolved(self, candidate_obj: object) -> None:
         if candidate_obj is None or isinstance(candidate_obj, TargetCandidate):
             self._latest_candidate = candidate_obj
+
+    def _on_appearance_status(self, event_type: str, detail: str) -> None:
+        self._logger.log_status(event_type, self._state_machine.mode, detail)
 
     def start_calibration(self) -> None:
         if self._state_machine.mode == AppMode.ERROR:

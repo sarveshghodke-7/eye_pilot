@@ -10,7 +10,7 @@ def test_evaluate_trace_reports_correlations_and_models() -> None:
     assert report["test_samples"] == 30
     assert report["feature_correlations"]["proj_gaze_x"]["corr_x"] > 0.90
     assert report["feature_correlations"]["proj_gaze_y"]["corr_y"] > 0.90
-    assert len(report["models"]) == 5
+    assert len(report["models"]) >= 5
     best_unseen = min(m["unseen_mean_px"] for m in report["models"])
     assert best_unseen < 50.0
 

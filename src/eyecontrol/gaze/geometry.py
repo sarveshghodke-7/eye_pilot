@@ -9,10 +9,15 @@ import numpy as np
 
 
 def gaze_angles_to_vector(yaw_rad: float, pitch_rad: float) -> tuple[float, float, float]:
-    """Convert Gaze360 spherical angles (yaw, pitch) into a unit 3D direction vector."""
+    """Convert Gaze360 angles into a unit 3D vector in MediaPipe's +X-right-img/+Y-up/-Z frame.
+
+    Gaze360 convention:
+      - yaw_rad > 0: looking toward subject's right (-X in camera space, +screen_x when mirrored)
+      - pitch_rad > 0: looking up (+Y in camera space, top of screen)
+    """
     cos_p = math.cos(pitch_rad)
     dx = -cos_p * math.sin(yaw_rad)
-    dy = -math.sin(pitch_rad)
+    dy = math.sin(pitch_rad)
     dz = -cos_p * math.cos(yaw_rad)
     norm = math.sqrt(dx * dx + dy * dy + dz * dz)
     if norm < 1e-6:
@@ -27,6 +32,7 @@ def project_gaze_to_screen_plane(
     screen_width_cm: float = 34.5,
     screen_height_cm: float = 19.4,
     default_distance_cm: float = 55.0,
+    mirror_horizontal: bool = True,
 ) -> tuple[float, float]:
     """Project a camera-space 3D gaze ray onto a normalized [0, 1] laptop monitor plane.
 
@@ -34,7 +40,8 @@ def project_gaze_to_screen_plane(
     with screen extending downward from y=0 to y=-screen_height_cm in MediaPipe's +Y-up frame).
     Returns bounded (proj_x, proj_y) in [0.0, 1.0].
     """
-    dx, dy, dz = gaze_angles_to_vector(gaze_yaw_rad, gaze_pitch_rad)
+    cam_yaw = gaze_yaw_rad if mirror_horizontal else -gaze_yaw_rad
+    dx, dy, dz = gaze_angles_to_vector(cam_yaw, gaze_pitch_rad)
 
     # MediaPipe transformation matrix translation is in centimeters (z < 0 in front of camera).
     if facial_transform is not None and facial_transform.shape == (4, 4):
@@ -46,7 +53,7 @@ def project_gaze_to_screen_plane(
     else:
         ox, oy, oz = 0.0, -6.0, -default_distance_cm
 
-    # Ensure ray points toward the camera plane (z=0) so intersection stays finite.
+    # Intersect ray with camera plane z=0 using stable positive path distance t.
     if oz < 0.0 and dz > 0.15:
         t = -oz / dz
     elif oz > 0.0 and dz < -0.15:
@@ -58,8 +65,11 @@ def project_gaze_to_screen_plane(
     hit_x_cm = ox + t * dx
     hit_y_cm = oy + t * dy
 
-    # Map screen [-width/2, +width/2] -> [0, 1] and [0, -height] -> [0, 1]
-    proj_x = 0.5 + hit_x_cm / max(10.0, screen_width_cm)
+    # When mirrored for the user, -X_cam maps to screen right (x -> 1.0).
+    if mirror_horizontal:
+        proj_x = 0.5 - hit_x_cm / max(10.0, screen_width_cm)
+    else:
+        proj_x = 0.5 + hit_x_cm / max(10.0, screen_width_cm)
     proj_y = -hit_y_cm / max(8.0, screen_height_cm)
     return (max(0.0, min(1.0, proj_x)), max(0.0, min(1.0, proj_y)))
 

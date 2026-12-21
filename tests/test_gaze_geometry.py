@@ -20,17 +20,27 @@ def test_project_gaze_to_screen_plane_shifts_with_angles_and_head_origin() -> No
     mat_center[2, 3] = -55.0
 
     # Straight toward webcam center horizontally, level vertically
-    cx, cy = project_gaze_to_screen_plane(0.0, 0.0, mat_center)
+    cx, cy = project_gaze_to_screen_plane(0.0, 0.0, mat_center, mirror_horizontal=True)
     assert cx == pytest.approx(0.5, abs=0.05)
     assert 0.3 <= cy <= 0.7
 
-    # Looking right (negative yaw in camera +X -> positive dx when yaw < 0) vs left
-    rx, _ = project_gaze_to_screen_plane(-0.22, 0.0, mat_center)
-    lx, _ = project_gaze_to_screen_plane(0.22, 0.0, mat_center)
+    # Gaze360: +yaw = subject looks right (screen right when mirrored -> proj_x > cx)
+    rx, _ = project_gaze_to_screen_plane(0.22, 0.0, mat_center, mirror_horizontal=True)
+    lx, _ = project_gaze_to_screen_plane(-0.22, 0.0, mat_center, mirror_horizontal=True)
     assert rx > cx > lx
 
-    # Looking downward (positive pitch -> negative dy) increases screen y
-    _, down_y = project_gaze_to_screen_plane(0.0, 0.14, mat_center)
-    _, up_y = project_gaze_to_screen_plane(0.0, -0.10, mat_center)
-    assert down_y > up_y
+    # Unmirrored flips horizontal mapping consistently
+    ux, _ = project_gaze_to_screen_plane(0.22, 0.0, mat_center, mirror_horizontal=False)
+    assert ux > cx
+
+    # Gaze360: +pitch = looking UP (smaller screen y), -pitch = looking DOWN (larger screen y)
+    _, down_y = project_gaze_to_screen_plane(0.0, -0.14, mat_center, mirror_horizontal=True)
+    _, up_y = project_gaze_to_screen_plane(0.0, 0.12, mat_center, mirror_horizontal=True)
+    assert down_y > cy > up_y
+
+    # Head translation toward right side of screen (negative camera X) shifts mirrored proj_x right
+    mat_shifted = mat_center.copy()
+    mat_shifted[0, 3] = -5.0
+    sx, _ = project_gaze_to_screen_plane(0.0, 0.0, mat_shifted, mirror_horizontal=True)
+    assert sx > cx
 

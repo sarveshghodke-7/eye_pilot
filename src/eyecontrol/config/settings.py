@@ -81,18 +81,19 @@ class AppearanceGazeConfig(BaseModel):
     bins: int = Field(default=90, ge=10, le=360)
     bin_width_deg: float = Field(default=4.0, gt=0.1, le=20.0)
     angle_offset_deg: float = Field(default=180.0)
+    inference_interval_ms: int = Field(default=30, ge=10, le=500)
     run_every_n_frames: int = Field(default=1, ge=1, le=5)
 
 
 class CalibrationConfig(BaseModel):
     """Configuration for 9-point gaze calibration and held-out validation."""
 
-    margin_norm: float = Field(default=0.10, ge=0.04, le=0.25)
+    margin_norm: float = Field(default=0.05, ge=0.03, le=0.25)
     samples_per_target: int = Field(default=18, ge=6, le=100)
     min_samples_per_target: int = Field(default=8, ge=4, le=60)
     settle_discard_s: float = Field(default=0.18, ge=0.0, le=1.5)
     max_acceptable_mean_error_norm: float = Field(default=0.22, ge=0.05, le=0.6)
-    ridge_alpha: float = Field(default=4.0, ge=0.01, le=100.0)
+    ridge_alpha: float = Field(default=2.0, ge=0.01, le=100.0)
     max_feature_mad_z: float = Field(default=3.2, ge=1.5, le=8.0)
 
 
@@ -100,11 +101,11 @@ class FilterConfig(BaseModel):
     """One Euro-style coordinate smoothing, dead-zone, and outlier filter config."""
 
     enabled: bool = Field(default=True)
-    min_cutoff: float = Field(default=0.65, ge=0.05, le=20.0)
-    beta: float = Field(default=0.02, ge=0.0, le=5.0)
+    min_cutoff: float = Field(default=0.95, ge=0.05, le=20.0)
+    beta: float = Field(default=0.06, ge=0.0, le=5.0)
     d_cutoff: float = Field(default=1.0, ge=0.05, le=20.0)
-    dead_zone_norm: float = Field(default=0.015, ge=0.0, le=0.1)
-    max_jump_norm: float = Field(default=0.30, ge=0.05, le=1.0)
+    dead_zone_norm: float = Field(default=0.008, ge=0.0, le=0.1)
+    max_jump_norm: float = Field(default=0.35, ge=0.05, le=1.0)
     face_loss_hold_s: float = Field(default=0.25, ge=0.0, le=2.0)
 
 
