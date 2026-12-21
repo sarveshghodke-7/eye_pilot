@@ -10,6 +10,8 @@ import numpy as np
 from mediapipe.tasks.python import vision
 
 from eyecontrol.core.events import TrackingSample
+from eyecontrol.gaze.geometry import project_gaze_to_screen_plane
+from eyecontrol.vision.appearance_gaze import AppearanceGazePrediction
 from eyecontrol.vision.face_tracker import FaceObservation
 
 
@@ -32,7 +34,7 @@ LEFT_EYE_CORNERS = (362, 263)   # (inner, outer)
 RIGHT_EYE_CORNERS = (33, 133)   # (outer, inner)
 
 
-FEATURE_SCHEMA_VERSION = 2
+FEATURE_SCHEMA_VERSION = 3
 FEATURE_NAMES: tuple[str, ...] = (
     "left_iris_x",
     "left_iris_y",
@@ -40,6 +42,10 @@ FEATURE_NAMES: tuple[str, ...] = (
     "right_iris_y",
     "avg_iris_x",
     "avg_iris_y",
+    "app_gaze_yaw_rad",
+    "app_gaze_pitch_rad",
+    "proj_gaze_x",
+    "proj_gaze_y",
     "head_yaw_rad",
     "head_pitch_rad",
 )
@@ -170,8 +176,12 @@ class FeatureExtractor:
     def mirror_horizontal(self, value: bool) -> None:
         self._mirror_horizontal = bool(value)
 
-    def extract(self, obs: FaceObservation) -> TrackingSample:
-        """Convert one FaceObservation into a TrackingSample."""
+    def extract(
+        self,
+        obs: FaceObservation,
+        appearance_pred: Optional[AppearanceGazePrediction] = None,
+    ) -> TrackingSample:
+        """Convert one FaceObservation (plus optional ONNX appearance gaze) into a TrackingSample."""
         if not obs.face_detected or not obs.landmarks:
             return TrackingSample(
                 timestamp=obs.timestamp,
@@ -211,6 +221,22 @@ class FeatureExtractor:
             avg_y = sum(m[1] for m in valid_eyes) / len(valid_eyes)
             lx, ly = left_m if left_m is not None else (avg_x, avg_y)
             rx, ry = right_m if right_m is not None else (avg_x, avg_y)
+            head_yaw_rad = math.radians(yaw_deg)
+            head_pitch_rad = math.radians(pitch_deg)
+
+            if appearance_pred is not None:
+                app_yaw_rad = appearance_pred.yaw_rad
+                app_pitch_rad = appearance_pred.pitch_rad
+            else:
+                # Fallback angle approximation when ONNX appearance gaze is unavailable.
+                app_yaw_rad = (0.5 - avg_x) * 0.55
+                app_pitch_rad = (avg_y - 0.45) * 0.45
+
+            proj_x, proj_y = project_gaze_to_screen_plane(
+                gaze_yaw_rad=app_yaw_rad,
+                gaze_pitch_rad=app_pitch_rad,
+                facial_transform=obs.transformation_matrix,
+            )
 
             feature_vector: tuple[float, ...] = (
                 lx,
@@ -219,15 +245,26 @@ class FeatureExtractor:
                 ry,
                 avg_x,
                 avg_y,
-                math.radians(yaw_deg),
-                math.radians(pitch_deg),
+                app_yaw_rad,
+                app_pitch_rad,
+                proj_x,
+                proj_y,
+                head_yaw_rad,
+                head_pitch_rad,
             )
 
-            # Uncalibrated gentle proxy used before Phase 2 calibration is completed.
-            gaze_x = max(0.0, min(1.0, 0.5 + (avg_x - 0.5) * 1.5))
-            gaze_y = max(0.0, min(1.0, 0.5 + (avg_y - 0.45) * 1.6))
+            iris_gx = max(0.0, min(1.0, 0.5 + (avg_x - 0.5) * 1.5))
+            iris_gy = max(0.0, min(1.0, 0.5 + (avg_y - 0.45) * 1.6))
+            if appearance_pred is not None:
+                gaze_x = max(0.0, min(1.0, 0.65 * proj_x + 0.35 * iris_gx))
+                gaze_y = max(0.0, min(1.0, 0.65 * proj_y + 0.35 * iris_gy))
+                base_conf = 0.85 if len(valid_eyes) == 2 else 0.72
+                confidence = min(0.95, max(0.55, 0.6 * base_conf + 0.4 * appearance_pred.confidence))
+            else:
+                gaze_x, gaze_y = iris_gx, iris_gy
+                confidence = 0.85 if len(valid_eyes) == 2 else 0.70
+
             gaze_valid = max(blink_left, blink_right) < 0.45
-            confidence = 0.85 if len(valid_eyes) == 2 else 0.70
         else:
             feature_vector = ()
             gaze_x, gaze_y = 0.5, 0.5

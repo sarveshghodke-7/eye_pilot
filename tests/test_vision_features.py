@@ -70,7 +70,7 @@ def test_feature_extractor_extracts_blink_and_suppresses_gaze_during_blink() -> 
     assert sample_open.eye_blink_right == pytest.approx(0.07)
     assert sample_open.gaze_y < 0.40  # Looking up
     assert len(sample_open.feature_vector) == len(FEATURE_NAMES)
-    assert sample_open.feature_vector[6] == pytest.approx(0.0)  # head_yaw_rad
+    assert sample_open.feature_vector[-2] == pytest.approx(0.0)  # head_yaw_rad
     assert sample_open.gaze_calibrated is False
 
     obs_closed = FaceObservation(
