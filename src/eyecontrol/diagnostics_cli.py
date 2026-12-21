@@ -30,6 +30,10 @@ def collect_diagnostics(settings: EyeControlSettings) -> dict[str, Any]:
     model_exists = model_path.exists()
     model_size = model_path.stat().st_size if model_exists else 0
 
+    gaze_onnx_path = Path(settings.appearance_gaze.model_path)
+    gaze_onnx_exists = gaze_onnx_path.exists()
+    gaze_onnx_size = gaze_onnx_path.stat().st_size if gaze_onnx_exists else 0
+
     # Query display geometry and DPI scaling via Qt (non-destructive, headless-safe if existing app).
     app = QApplication.instance()
     owns_app = app is None
@@ -95,6 +99,7 @@ def collect_diagnostics(settings: EyeControlSettings) -> dict[str, Any]:
         "python": sys.version.split()[0],
         "packages": {
             "mediapipe": _pkg_version("mediapipe"),
+            "onnxruntime": _pkg_version("onnxruntime"),
             "opencv-python": _pkg_version("opencv-python"),
             "numpy": _pkg_version("numpy"),
             "scikit-learn": _pkg_version("scikit-learn"),
@@ -111,6 +116,12 @@ def collect_diagnostics(settings: EyeControlSettings) -> dict[str, Any]:
             "path": str(model_path),
             "exists": model_exists,
             "size_bytes": model_size,
+        },
+        "appearance_gaze_model": {
+            "enabled": settings.appearance_gaze.enabled,
+            "path": str(gaze_onnx_path),
+            "exists": gaze_onnx_exists,
+            "size_bytes": gaze_onnx_size,
         },
         "calibration": cal_info,
         "targets_probe": probe_info,

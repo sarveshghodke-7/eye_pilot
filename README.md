@@ -21,7 +21,7 @@ py -3.10 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install --upgrade pip setuptools wheel
 .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
 
-# 3. Download the official MediaPipe Face Landmarker model (float16)
+# 3. Download the MediaPipe Face Landmarker model and MobileNetV2 ONNX gaze model
 .\.venv\Scripts\python.exe -m eyecontrol --download-model
 ```
 
@@ -46,14 +46,18 @@ Optional flags:
 - `--no-ui-preview` — hide live video canvas inside the diagnostics window (tracking still runs locally in memory)
 
 ### Controls, Calibration & Target Detection (Phase 2 & Phase 3)
-- **9-Point Calibration**: Click **Run 9-Point Calibration** in Diagnostics (or from the tray menu), look at each dot, and hold **`Space`** (or **Hold to Capture Target**) until samples fill. EyeControl validates accuracy using leave-one-target-out cross-validation and rejects poor calibrations automatically.
+- **9-Point Calibration + 5-Point Unseen Held-Out Test**: Click **Run 9-Point Calibration** in Diagnostics (or from the tray menu), look at each dot, and hold **`Space`** (or **Hold to Capture Target**) until samples fill. After fitting via leave-one-target-out CV, EyeControl optionally captures **5 unseen test dots** (you can also click **Skip Unseen Test**), reports unseen mean pixel error and $R^2$ (`x`/`y`), and writes an anonymized feature-only trace (`calibration/calibration_trace.json`, zero raw frames) for offline model benchmarking.
+- **Offline Gaze Benchmark (`scripts/evaluate_gaze.py`)**: Benchmark multiple candidate models (`iris_linear_ridge`, `iris_poly2_ridge`, `appearance_linear_ridge`, `appearance_iris_linear_ridge`, `fused_head_linear_ridge`) against your saved `calibration/calibration_trace.json` (or `--synthetic` without a webcam):
+  ```powershell
+  .\.venv\Scripts\python.exe scripts\evaluate_gaze.py --trace calibration\calibration_trace.json
+  ```
 - **Delete / Recalibrate**: Use **Delete Calibration** in Diagnostics or the tray menu to clear `calibration/gaze_calibration.json`.
 - **Live UIA Target Detection & Highlight**: Toggle **Live UIA target detection** and **Highlight hovered target** in Diagnostics. EyeControl resolves accessible desktop controls under gaze (`Windows UI Automation -> Win32 geometry`), requires sustained dwell (`0.55s` default) and confidence (`>= 0.60`), and highlights eligible targets without stealing focus or clicking.
 - **UIA Capability Probe**: Click **Run UIA Probe** in Diagnostics (or run `--diagnostics`) to inspect foreground window, Taskbar (`Shell_TrayWnd`), and Desktop (`Progman`) UIA accessibility and DPI awareness.
 - **Gaze Cursor Preview**: Toggle **Show gaze cursor overlay** in Diagnostics to render a non-activating preview ring without moving the real OS cursor.
 - **System tray icon**: Open Diagnostics, Run/Delete Calibration, Pause/Resume Tracking, switch Scroll Mode (`Zone` / `Vertical Movement`), Exit.
 - **Emergency Pause shortcut** inside Diagnostics window: `Ctrl+Alt+P` (or Pause/Resume button).
-- **Alert overlay**: Non-focus-stealing, click-through toast showing predicted actions (`Single Blink`, `Open Candidate`, `Close Candidate`, `Confirm Navigation`, `Scroll Up`, `Scroll Down`, `Switch Previous`, `Switch Next`) with target label and confidence.
+- **Alert overlay**: Non-focus-stealing, click-through toast anchored **top-center** (below the laptop webcam) showing predicted actions (`Single Blink`, `Open Candidate`, `Close Candidate`, `Confirm Navigation`, `Scroll Up`, `Scroll Down`, `Switch Previous`, `Switch Next`) with target label and confidence.
 - **Gesture precedence & confirmation (Phase 4)**: Dwelling on an eligible target latches it across a blink so a deliberate single blink emits `Open Candidate`; looking left/right arms `Switch Previous` / `Switch Next` for single-blink confirmation (`Confirm Navigation`); double blink resolves unambiguously to `Close Candidate`.
 
 ## Run Unit Tests

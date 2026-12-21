@@ -193,8 +193,14 @@ def test_app_controller_applies_calibration_and_suppresses_low_conf_pointer(
 
     est, report = GazeEstimator.fit_and_evaluate(cal_samples, targets, 1536, 864)
     assert est is not None and report.quality_passed
+    controller._cal_trace_store = controller._cal_trace_store.__class__(tmp_path / "trace.json")
     controller._on_calibration_completed(est, report)
     assert (tmp_path / "cal.json").exists()
+
+    held_out = est.evaluate_held_out(cal_samples[:16], targets[:2], 1536, 864)
+    controller._on_held_out_completed(held_out, cal_samples, cal_samples[:16], 1536, 864)
+    assert (tmp_path / "trace.json").exists()
+    assert "Unseen" in controller._diagnostics._calibration_label.text()
 
     # High-confidence frame updates calibrated gaze and renders preview cursor overlay
     hi = TrackingSample(

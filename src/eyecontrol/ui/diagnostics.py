@@ -29,6 +29,7 @@ from eyecontrol.core.events import (
     AppMode,
     CalibrationReport,
     GazeZone,
+    HeldOutEvaluationResult,
     ScrollMode,
     TargetCandidate,
     TargetProbeReport,
@@ -274,16 +275,26 @@ class DiagnosticsWindow(QMainWindow):
             f"yaw={sample.head_yaw_deg:+.1f}°, pitch={sample.head_pitch_deg:+.1f}°, roll={sample.head_roll_deg:+.1f}°"
         )
 
-    def update_calibration_report(self, report: Optional[CalibrationReport]) -> None:
-        """Display the current held-out calibration quality summary."""
+    def update_calibration_report(
+        self,
+        report: Optional[CalibrationReport],
+        held_out: Optional[HeldOutEvaluationResult] = None,
+    ) -> None:
+        """Display the current calibration CV and optional unseen 5-point evaluation summary."""
         if report is None:
-            self._calibration_label.setText("Uncalibrated (using raw iris proxy)")
+            self._calibration_label.setText("Uncalibrated (using raw iris/3D proxy)")
             return
         status = "PASS" if report.quality_passed else "REJECTED"
-        self._calibration_label.setText(
-            f"{status} ({report.model_name}) • mean {report.mean_error_px:.0f} px "
-            f"({report.mean_error_norm:.3f}), median {report.median_error_px:.0f} px"
+        text = (
+            f"{status} ({report.model_name}) • CV mean {report.mean_error_px:.0f} px "
+            f"(med {report.median_error_px:.0f} px)"
         )
+        if held_out is not None and held_out.sample_count > 0:
+            text += (
+                f" | Unseen {held_out.mean_error_px:.0f} px "
+                f"(R²={held_out.r2_x:.2f}/{held_out.r2_y:.2f})"
+            )
+        self._calibration_label.setText(text)
 
     def update_target_status(
         self,

@@ -16,10 +16,21 @@ from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
 from eyecontrol.actions.preview import PreviewPolicy
 from eyecontrol.camera.source import CameraError, CameraSource
 from eyecontrol.config.settings import EyeControlSettings, load_settings
-from eyecontrol.core.events import AppMode, CalibrationReport, ScrollMode, TargetCandidate, TrackingSample
+from eyecontrol.core.events import (
+    AppMode,
+    CalibrationReport,
+    HeldOutEvaluationResult,
+    ScrollMode,
+    TargetCandidate,
+    TrackingSample,
+)
 from eyecontrol.core.state_machine import InteractionStateMachine
 from eyecontrol.diagnostics_cli import print_diagnostics
-from eyecontrol.gaze.calibration import CalibrationStore
+from eyecontrol.gaze.calibration import (
+    CalibrationSample,
+    CalibrationStore,
+    CalibrationTraceStore,
+)
 from eyecontrol.gaze.estimator import GazeEstimator
 from eyecontrol.gaze.filtering import CoordinateFilter
 from eyecontrol.logging.event_log import EventLogger, configure_python_logging
@@ -35,6 +46,11 @@ from eyecontrol.ui.overlay import (
     TargetHighlightOverlay,
 )
 from eyecontrol.ui.tray import EyeControlTray
+from eyecontrol.vision.appearance_gaze import (
+    AppearanceGazeModel,
+    AppearanceGazePrediction,
+    download_appearance_gaze_model,
+)
 from eyecontrol.vision.face_tracker import (
     FaceTracker,
     FaceTrackerError,
@@ -43,15 +59,97 @@ from eyecontrol.vision.face_tracker import (
 from eyecontrol.vision.features import FeatureExtractor, draw_debug_landmarks
 
 
+class AppearanceWorker(QThread):
+    """Asynchronous background worker running MobileNetV2 ONNX appearance gaze inference."""
+
+    def __init__(self, settings: EyeControlSettings) -> None:
+        super().__init__()
+        self._settings = settings
+        self._running = True
+        self._paused = False
+        self._lock = threading.Lock()
+        self._pending: Optional[tuple[np.ndarray, list[object], bool]] = None
+        self._latest: Optional[tuple[float, AppearanceGazePrediction]] = None
+
+    def set_paused(self, paused: bool) -> None:
+        self._paused = bool(paused)
+        if paused:
+            self.clear()
+
+    def clear(self) -> None:
+        with self._lock:
+            self._pending = None
+            self._latest = None
+
+    def submit_frame(
+        self,
+        frame_bgr: np.ndarray,
+        landmarks: list[object],
+        mirror_horizontal: bool,
+    ) -> None:
+        if self._paused or not self._running or not self._settings.appearance_gaze.enabled:
+            return
+        with self._lock:
+            self._pending = (frame_bgr.copy(), list(landmarks), bool(mirror_horizontal))
+
+    def get_latest(self, max_age_s: float = 1.0) -> Optional[AppearanceGazePrediction]:
+        with self._lock:
+            if self._latest is None:
+                return None
+            ts, pred = self._latest
+        if (time.monotonic() - ts) > max_age_s:
+            return None
+        return pred
+
+    def stop(self) -> None:
+        self._running = False
+        self.clear()
+
+    def run(self) -> None:
+        if not self._settings.appearance_gaze.enabled:
+            return
+        model = AppearanceGazeModel(self._settings.appearance_gaze)
+        if not model.open():
+            return
+
+        interval_ms = max(15, int(self._settings.appearance_gaze.inference_interval_ms))
+        try:
+            while self._running:
+                if self._paused:
+                    self.msleep(80)
+                    continue
+                with self._lock:
+                    job = self._pending
+                    self._pending = None
+                if job is None:
+                    self.msleep(20)
+                    continue
+                frame_bgr, landmarks, mirror_horizontal = job
+                pred = model.predict_from_bgr(
+                    frame_bgr, landmarks, mirror_horizontal=mirror_horizontal
+                )
+                if pred is not None and not self._paused:
+                    with self._lock:
+                        self._latest = (time.monotonic(), pred)
+                self.msleep(interval_ms)
+        finally:
+            model.close()
+
+
 class VisionWorker(QThread):
     """Background capture & MediaPipe inference thread (never touches OS actions or UI directly)."""
 
     sample_ready = Signal(object, object)  # (TrackingSample, Optional[np.ndarray])
     fatal_error = Signal(str)
 
-    def __init__(self, settings: EyeControlSettings) -> None:
+    def __init__(
+        self,
+        settings: EyeControlSettings,
+        appearance_worker: Optional[AppearanceWorker] = None,
+    ) -> None:
         super().__init__()
         self._settings = settings
+        self._appearance_worker = appearance_worker
         self._running = True
         self._paused = False
         self._emit_debug_frame = True
@@ -103,7 +201,16 @@ class VisionWorker(QThread):
 
                 extractor.mirror_horizontal = self._mirror_horizontal
                 obs = tracker.process_bgr(pkt.frame_bgr, pkt.timestamp, pkt.timestamp_ms)
-                sample = extractor.extract(obs)
+                appearance_pred: Optional[AppearanceGazePrediction] = None
+                if self._appearance_worker is not None:
+                    if obs.face_detected and obs.landmarks:
+                        self._appearance_worker.submit_frame(
+                            pkt.frame_bgr, obs.landmarks, self._mirror_horizontal
+                        )
+                        appearance_pred = self._appearance_worker.get_latest()
+                    else:
+                        self._appearance_worker.clear()
+                sample = extractor.extract(obs, appearance_pred=appearance_pred)
                 debug_frame: Optional[np.ndarray] = (
                     draw_debug_landmarks(
                         pkt.frame_bgr, obs, mirror_horizontal=self._mirror_horizontal
@@ -173,7 +280,9 @@ class EyeControlAppController:
         self._target_highlight_enabled = settings.ui.show_target_highlight_overlay
 
         self._cal_store = CalibrationStore(settings.calibration_path)
+        self._cal_trace_store = CalibrationTraceStore(settings.calibration_trace_path)
         self._estimator: Optional[GazeEstimator] = None
+        self._latest_cal_report: Optional[CalibrationReport] = None
         self._coord_filter = CoordinateFilter(settings.filtering)
         self._dwell_tracker = TargetDwellTracker(settings.targets)
         self._latest_candidate: Optional[TargetCandidate] = None
@@ -186,6 +295,7 @@ class EyeControlAppController:
             config=settings.calibration,
             min_confidence=settings.min_tracking_confidence,
             on_completed=self._on_calibration_completed,
+            on_held_out_completed=self._on_held_out_completed,
             on_cancelled=self._on_calibration_cancelled,
         )
         self._diagnostics = DiagnosticsWindow(
@@ -221,7 +331,8 @@ class EyeControlAppController:
 
         self._load_persisted_calibration()
 
-        self._worker = VisionWorker(settings)
+        self._appearance_worker = AppearanceWorker(settings)
+        self._worker = VisionWorker(settings, appearance_worker=self._appearance_worker)
         self._worker.sample_ready.connect(self._on_sample)
         self._worker.fatal_error.connect(self._on_fatal_error)
 
@@ -235,6 +346,7 @@ class EyeControlAppController:
                 self._estimator = GazeEstimator.from_payload(
                     persisted.model_payload, report=persisted.report
                 )
+                self._latest_cal_report = persisted.report
                 self._diagnostics.update_calibration_report(persisted.report)
                 self._logger.log_status(
                     "calibration_loaded",
@@ -244,6 +356,7 @@ class EyeControlAppController:
                 return
             except Exception:
                 self._estimator = None
+        self._latest_cal_report = None
         self._diagnostics.update_calibration_report(None)
 
     def start(self) -> None:
@@ -252,6 +365,8 @@ class EyeControlAppController:
         self._diagnostics.show()
         if QSystemTrayIcon.isSystemTrayAvailable():
             self._tray.show()
+        if self._settings.appearance_gaze.enabled:
+            self._appearance_worker.start()
         self._worker.start()
         self._target_worker.start()
 
@@ -284,6 +399,7 @@ class EyeControlAppController:
     def set_mirror_horizontal(self, enabled: bool) -> None:
         self._settings.camera.mirror_horizontal = bool(enabled)
         self._worker.set_mirror_horizontal(bool(enabled))
+        self._appearance_worker.clear()
         self._coord_filter.reset()
         # Any calibration captured under the opposite horizontal orientation is invalid.
         if self._estimator is not None:
@@ -312,6 +428,7 @@ class EyeControlAppController:
             return
         if self._state_machine.mode == AppMode.PAUSED:
             self._worker.set_paused(False)
+            self._appearance_worker.set_paused(False)
         self._state_machine.request_mode(AppMode.CALIBRATION)
         self._coord_filter.reset()
         self._dwell_tracker.reset()
@@ -323,6 +440,7 @@ class EyeControlAppController:
 
     def _on_calibration_completed(self, estimator: GazeEstimator, report: CalibrationReport) -> None:
         self._estimator = estimator
+        self._latest_cal_report = report
         self._coord_filter.reset()
         self._cal_store.save(estimator.to_payload(), report)
         self._diagnostics.update_calibration_report(report)
@@ -334,6 +452,23 @@ class EyeControlAppController:
             f"{report.model_name} mean={report.mean_error_px:.1f}px median={report.median_error_px:.1f}px",
         )
 
+    def _on_held_out_completed(
+        self,
+        eval_result: HeldOutEvaluationResult,
+        cal_samples: list[CalibrationSample],
+        test_samples: list[CalibrationSample],
+        screen_w: int,
+        screen_h: int,
+    ) -> None:
+        trace_path = self._cal_trace_store.save(cal_samples, test_samples, screen_w, screen_h)
+        self._diagnostics.update_calibration_report(self._latest_cal_report, eval_result)
+        self._logger.log_status(
+            "held_out_eval",
+            self._state_machine.mode,
+            f"{eval_result.model_name} unseen_mean={eval_result.mean_error_px:.1f}px "
+            f"r2=({eval_result.r2_x:.2f},{eval_result.r2_y:.2f}) trace={trace_path}",
+        )
+
     def _on_calibration_cancelled(self) -> None:
         self._coord_filter.reset()
         self._state_machine.request_mode(AppMode.PREVIEW)
@@ -343,9 +478,10 @@ class EyeControlAppController:
     def delete_calibration(self) -> None:
         deleted = self._cal_store.delete()
         self._estimator = None
+        self._latest_cal_report = None
         self._coord_filter.reset()
         self._gaze_cursor.hide()
-        self._diagnostics.update_calibration_report(None)
+        self._diagnostics.update_calibration_report(None, None)
         self._logger.log_status(
             "calibration_deleted",
             self._state_machine.mode,
@@ -361,10 +497,12 @@ class EyeControlAppController:
         if self._state_machine.mode == AppMode.PAUSED:
             self._state_machine.resume()
             self._worker.set_paused(False)
+            self._appearance_worker.set_paused(False)
             self._logger.log_status("resumed", self._state_machine.mode, "User resumed preview")
         elif self._state_machine.mode != AppMode.ERROR:
             self._state_machine.pause()
             self._worker.set_paused(True)
+            self._appearance_worker.set_paused(True)
             self._coord_filter.reset()
             self._dwell_tracker.reset()
             self._gaze_cursor.hide()
@@ -617,6 +755,8 @@ class EyeControlAppController:
         self._logger.log_status("shutdown", self._state_machine.mode, "Exiting EyeControl")
         self._worker.stop()
         self._worker.wait(2000)
+        self._appearance_worker.stop()
+        self._appearance_worker.wait(2000)
         self._target_worker.stop()
         self._target_worker.wait(2000)
         self._overlay.close()
@@ -674,6 +814,12 @@ def main(argv: Optional[list[str]] = None) -> int:
     if args.download_model:
         dest = download_face_landmarker_model(settings.model_path)
         print(f"Downloaded Face Landmarker model to: {dest.resolve()} ({dest.stat().st_size} bytes)")
+        if settings.appearance_gaze.enabled:
+            gaze_dest = download_appearance_gaze_model(settings.appearance_gaze.model_path)
+            print(
+                f"Downloaded Appearance Gaze ONNX model to: {gaze_dest.resolve()} "
+                f"({gaze_dest.stat().st_size} bytes)"
+            )
         return 0
 
     if args.diagnostics:
