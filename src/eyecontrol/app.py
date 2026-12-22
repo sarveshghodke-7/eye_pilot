@@ -700,12 +700,19 @@ class EyeControlAppController:
             and filtered_valid
         )
         if show_cursor and filtered is not None:
+            snapped = bool(
+                self._target_detection_enabled
+                and self._latest_candidate is not None
+                and self._latest_candidate.is_actionable
+                and self._latest_candidate.source == "uia-snap"
+            )
             self._gaze_cursor.update_position(
                 filtered[0],
                 filtered[1],
                 confidence=conf,
                 calibrated=calibrated,
                 visible=True,
+                snapped=snapped,
             )
         else:
             self._gaze_cursor.hide()

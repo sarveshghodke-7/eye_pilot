@@ -187,8 +187,9 @@ class GazeCursorOverlay(QWidget):
         self._radius = max(6, int(radius_px))
         self._calibrated = False
         self._confidence = 0.0
+        self._snapped = False
         _apply_non_activating_overlay_flags(self)
-        size = self._radius * 2 + 8
+        size = self._radius * 2 + 12
         self.setFixedSize(size, size)
 
     def update_position(
@@ -198,6 +199,7 @@ class GazeCursorOverlay(QWidget):
         confidence: float,
         calibrated: bool,
         visible: bool = True,
+        snapped: bool = False,
     ) -> None:
         """Move the preview gaze marker on the primary screen or hide when invalid."""
         if not visible:
@@ -221,6 +223,7 @@ class GazeCursorOverlay(QWidget):
         cy = max(min_y, min(max_y, cy))
         self._calibrated = calibrated
         self._confidence = confidence
+        self._snapped = snapped
         self.move(cx - half_w, cy - half_h)
         if not self.isVisible():
             self.show()
@@ -237,6 +240,12 @@ class GazeCursorOverlay(QWidget):
         fill_color = QColor(52, 211, 153, 55) if self._calibrated else QColor(56, 189, 248, 45)
 
         center = self.rect().center()
+        if self._snapped:
+            snap_color = QColor(16, 185, 129, min(240, alpha + 20))
+            painter.setPen(QPen(snap_color, 1.5, Qt.PenStyle.DashLine))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawEllipse(center, self._radius + 4, self._radius + 4)
+
         painter.setPen(QPen(ring_color, 2.5))
         painter.setBrush(fill_color)
         painter.drawEllipse(center, self._radius, self._radius)
@@ -282,7 +291,8 @@ class TargetHighlightOverlay(QWidget):
         dpr = screen.devicePixelRatio() if screen is not None else 1.0
         logical = physical_to_logical_bounds(candidate.bounds, device_pixel_ratio=dpr)
 
-        self._label = f"{candidate.label} ({candidate.confidence * 100:.0f}%)"
+        snap_tag = " • SNAP" if candidate.source == "uia-snap" else ""
+        self._label = f"{candidate.label} ({candidate.confidence * 100:.0f}%{snap_tag})"
         self._confidence = candidate.confidence
         self._progress = max(0.0, min(1.0, dwell_progress))
         self._eligible = eligible
