@@ -119,20 +119,27 @@ def test_diagnostics_window_updates_telemetry_and_alerts(qapp: QApplication) -> 
 
 def test_gaze_cursor_overlay_and_calibration_window_smoke(qapp: QApplication) -> None:
     cursor = GazeCursorOverlay(radius_px=12)
-    cursor.update_position(0.5, 0.5, confidence=0.9, calibrated=True, visible=True)
+    cursor.update_position(0.5, 0.5, confidence=0.9, calibrated=True, visible=True, snapped=True)
     assert cursor.isVisible()
+    assert cursor._snapped is True
     cursor.update_position(0.5, 0.5, confidence=0.0, calibrated=True, visible=False)
     assert not cursor.isVisible()
     cursor.close()
 
+    recentered_batches: list[list[CalibrationSample]] = []
     cal_win = CalibrationWindow(
         config=CalibrationConfig(samples_per_target=6, min_samples_per_target=4, settle_discard_s=0.0),
         min_confidence=0.5,
         on_completed=lambda _est, _rep: None,
         on_cancelled=lambda: None,
+        on_recenter_completed=lambda samples: recentered_batches.append(samples),
     )
     assert len(cal_win.collector.targets) == 9
     assert cal_win.stage == "calibrate"
+    cal_win.start_recenter_session()
+    assert cal_win.stage == "recenter"
+    assert len(cal_win.collector.targets) == 1
+    assert cal_win.collector.current_target.norm_x == 0.5
     cal_win.close()
 
     highlight = TargetHighlightOverlay()
