@@ -361,6 +361,82 @@ class TargetResolver:
             unsupported_reason=reason,
         )
 
+    def _probe_uia_actionable(
+        self,
+        phys_x: int,
+        phys_y: int,
+        screen_width_px: int,
+        screen_height_px: int,
+    ) -> tuple[Optional[TargetCandidate], Optional[TargetCandidate]]:
+        match = self._uia.hit_test(phys_x, phys_y)
+        if match is None:
+            return (None, None)
+        cand = self.evaluate_match(match, screen_width_px, screen_height_px)
+        return (cand, cand) if cand.is_actionable else (None, cand)
+
+    def _find_magnetic_uia_snap(
+        self,
+        phys_x: int,
+        phys_y: int,
+        screen_width_px: int,
+        screen_height_px: int,
+    ) -> Optional[TargetCandidate]:
+        radius = int(self._cfg.magnetic_snap_radius_px)
+        if radius <= 0:
+            return None
+
+        half = max(8, radius // 2)
+        diag = max(8, int(round(radius * 0.707)))
+        offsets = (
+            (0, -half),
+            (0, half),
+            (-half, 0),
+            (half, 0),
+            (0, -radius),
+            (0, radius),
+            (-radius, 0),
+            (radius, 0),
+            (-diag, -diag),
+            (diag, -diag),
+            (-diag, diag),
+            (diag, diag),
+        )
+        max_x = max(0, int(screen_width_px) - 1)
+        max_y = max(0, int(screen_height_px) - 1)
+
+        seen_ids: set[str] = set()
+        best_cand: Optional[TargetCandidate] = None
+        best_dist = float(radius) + 1e-6
+
+        for dx, dy in offsets:
+            px = max(0, min(max_x, int(phys_x) + dx))
+            py = max(0, min(max_y, int(phys_y) + dy))
+            cand, _ = self._probe_uia_actionable(px, py, screen_width_px, screen_height_px)
+            if cand is None or cand.target_id in seen_ids:
+                continue
+            seen_ids.add(cand.target_id)
+            dist = cand.bounds.distance_to_point(phys_x, phys_y)
+            if dist <= best_dist:
+                scaled_conf = max(
+                    self._cfg.min_target_confidence,
+                    round(cand.confidence * (1.0 - 0.12 * (dist / max(1.0, float(radius)))), 3),
+                )
+                best_dist = dist
+                best_cand = TargetCandidate(
+                    target_id=cand.target_id,
+                    label=cand.label,
+                    control_type=cand.control_type,
+                    bounds=cand.bounds,
+                    confidence=scaled_conf,
+                    source="uia-snap" if dist > 0.0 else cand.source,
+                    is_actionable=True,
+                    process_id=cand.process_id,
+                    class_name=cand.class_name,
+                    unsupported_reason="",
+                    snapped_from_px=round(dist, 1),
+                )
+        return best_cand
+
     def resolve_at_point(
         self,
         phys_x: int,
@@ -368,18 +444,25 @@ class TargetResolver:
         screen_width_px: int = 1920,
         screen_height_px: int = 1080,
     ) -> Optional[TargetCandidate]:
-        """Resolve the highest-confidence desktop target under (phys_x, phys_y)."""
+        """Resolve the highest-confidence desktop target under or magnetically near (phys_x, phys_y)."""
         if not self._cfg.enabled:
             return None
 
         best_candidate: Optional[TargetCandidate] = None
 
-        uia_match = self._uia.hit_test(phys_x, phys_y)
-        if uia_match is not None:
-            cand = self.evaluate_match(uia_match, screen_width_px, screen_height_px)
-            if cand.is_actionable:
-                return cand
-            best_candidate = cand
+        actionable_uia, raw_uia_cand = self._probe_uia_actionable(
+            phys_x, phys_y, screen_width_px, screen_height_px
+        )
+        if actionable_uia is not None:
+            return actionable_uia
+        if raw_uia_cand is not None:
+            best_candidate = raw_uia_cand
+
+        snapped_uia = self._find_magnetic_uia_snap(
+            phys_x, phys_y, screen_width_px, screen_height_px
+        )
+        if snapped_uia is not None:
+            return snapped_uia
 
         geom_match = self._geometry.hit_test(phys_x, phys_y)
         if geom_match is not None:

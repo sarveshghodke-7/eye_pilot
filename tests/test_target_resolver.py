@@ -140,3 +140,52 @@ def test_capability_probe_runs_without_crashing() -> None:
     assert report.uia_available is True
     assert len(report.items) >= 1
     assert len(report.limitations) >= 3
+
+
+class _SpatialBackend:
+    def __init__(self, buttons: list[RawTargetMatch]) -> None:
+        self._buttons = buttons
+
+    def hit_test(self, phys_x: int, phys_y: int) -> Optional[RawTargetMatch]:
+        for btn in self._buttons:
+            if btn.bounds.contains(phys_x, phys_y):
+                return btn
+        return None
+
+
+def test_resolver_magnetic_snap_finds_nearby_actionable_button() -> None:
+    btn_near = RawTargetMatch(
+        target_id="uia:10:Button:Apply",
+        label="Apply",
+        control_type="Button",
+        bounds=TargetBounds(400, 300, 490, 340),
+        source="uia",
+        base_confidence=0.90,
+        process_id=99999,
+    )
+    btn_far = RawTargetMatch(
+        target_id="uia:10:Button:Far",
+        label="Far",
+        control_type="Button",
+        bounds=TargetBounds(800, 700, 900, 740),
+        source="uia",
+        base_confidence=0.95,
+        process_id=99999,
+    )
+    resolver = TargetResolver(
+        config=TargetConfig(min_target_confidence=0.60, magnetic_snap_radius_px=42),
+        uia_backend=_SpatialBackend([btn_near, btn_far]),
+        geometry_backend=_StubBackend(None),
+        own_pid=1,
+    )
+    # 25 px above Apply button -> snaps cleanly within 42 px radius
+    cand = resolver.resolve_at_point(445, 275, 1920, 1080)
+    assert cand is not None
+    assert cand.is_actionable is True
+    assert cand.label == "Apply"
+    assert cand.source == "uia-snap"
+    assert 20.0 <= cand.snapped_from_px <= 30.0
+
+    # Far away from both buttons -> does not snap across > radius
+    miss = resolver.resolve_at_point(650, 500, 1920, 1080)
+    assert miss is None
