@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Optional
@@ -128,6 +129,7 @@ class CalibrationReport:
     screen_height_px: int
     quality_passed: bool
     rejection_reason: str = ""
+    head_confound_warning: str = ""
     per_target: tuple[CalibrationTargetMetrics, ...] = ()
 
 
@@ -172,6 +174,12 @@ class TargetBounds:
     def contains(self, x: int, y: int) -> bool:
         return self.left <= x <= self.right and self.top <= y <= self.bottom
 
+    def distance_to_point(self, x: int, y: int) -> float:
+        """Euclidean distance in pixels from (x, y) to the closest point in bounds."""
+        cx = max(self.left, min(self.right, x))
+        cy = max(self.top, min(self.bottom, y))
+        return math.hypot(float(x - cx), float(y - cy))
+
 
 @dataclass(frozen=True)
 class TargetCandidate:
@@ -187,6 +195,7 @@ class TargetCandidate:
     process_id: int = 0
     class_name: str = ""
     unsupported_reason: str = ""
+    snapped_from_px: float = 0.0
 
 
 @dataclass(frozen=True)

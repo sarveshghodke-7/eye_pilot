@@ -95,6 +95,8 @@ class CalibrationConfig(BaseModel):
     max_acceptable_mean_error_norm: float = Field(default=0.22, ge=0.05, le=0.6)
     ridge_alpha: float = Field(default=2.0, ge=0.01, le=100.0)
     max_feature_mad_z: float = Field(default=2.6, ge=1.5, le=8.0)
+    enable_homography: bool = Field(default=True)
+    head_confound_corr_threshold: float = Field(default=0.72, ge=0.4, le=0.99)
 
 
 class FilterConfig(BaseModel):
@@ -124,6 +126,7 @@ class TargetConfig(BaseModel):
     probe_interval_ms: int = Field(default=120, ge=40, le=1000)
     max_area_ratio: float = Field(default=0.55, ge=0.05, le=0.95)
     min_control_size_px: int = Field(default=10, ge=2, le=100)
+    magnetic_snap_radius_px: int = Field(default=42, ge=0, le=120)
     enable_ocr_fallback: bool = Field(default=False)
 
 
@@ -134,6 +137,7 @@ class UIConfig(BaseModel):
     high_risk_alert_duration_ms: int = Field(default=3500, ge=500, le=15000)
     alert_rate_limit_s: float = Field(default=0.35, ge=0.0, le=5.0)
     emergency_pause_shortcut: str = Field(default="Ctrl+Alt+P")
+    recenter_shortcut: str = Field(default="Ctrl+Alt+C")
     show_gaze_cursor_overlay: bool = Field(default=True)
     show_target_highlight_overlay: bool = Field(default=True)
     gaze_cursor_radius_px: int = Field(default=14, ge=6, le=40)
