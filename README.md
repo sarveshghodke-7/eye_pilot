@@ -8,7 +8,7 @@ EyeControl is a local-first Windows 10/11 gaze-and-blink interaction layer built
 
 - Windows 10 or Windows 11
 - Python **3.10**, **3.11**, or **3.12** (64-bit) — *Python 3.13 is not supported by MediaPipe prebuilt wheels*
-- Built-in or USB webcam (720p laptop camera; capture defaults to 640×480)
+- Built-in or USB webcam (720p laptop camera; capture requests 1280×720 and falls back gracefully)
 - Internet access once during setup to install Python packages and download the official MediaPipe `face_landmarker.task` model
 
 ## Setup (Windows PowerShell)
@@ -46,13 +46,14 @@ Optional flags:
 - `--no-ui-preview` — hide live video canvas inside the diagnostics window (tracking still runs locally in memory)
 
 ### Controls, Calibration & Target Detection (Phase 2 & Phase 3)
-- **9-Point Calibration + 5-Point Unseen Held-Out Test**: Click **Run 9-Point Calibration** in Diagnostics (or from the tray menu), look at each dot, and hold **`Space`** (or **Hold to Capture Target**) until samples fill. After fitting via leave-one-target-out CV, EyeControl optionally captures **5 unseen test dots** (you can also click **Skip Unseen Test**), reports unseen mean pixel error and $R^2$ (`x`/`y`), and writes an anonymized feature-only trace (`calibration/calibration_trace.json`, zero raw frames) for offline model benchmarking.
-- **Offline Gaze Benchmark (`scripts/evaluate_gaze.py`)**: Benchmark multiple candidate models (`iris_linear_ridge`, `iris_poly2_ridge`, `appearance_linear_ridge`, `appearance_iris_linear_ridge`, `fused_head_linear_ridge`) against your saved `calibration/calibration_trace.json` (or `--synthetic` without a webcam):
+- **9-Point Calibration + 5-Point Unseen Held-Out Test**: Click **Run 9-Point Calibration** in Diagnostics (or from the tray menu), look at each dot (`5%` screen margins), and hold **`Space`** (or **Hold to Capture Target**) until samples fill. EyeControl compares Ridge linear/poly candidates plus **planar binocular homographies** (`homography_avg_iris`, `homography_binocular_blend`), automatically guards against head-pitch confounding during CV, and reports unseen error and $R^2$ (`x`/`y`) onto `calibration/calibration_trace.json`.
+- **Quick 1-Point Re-Center (`Ctrl+Alt+C`)**: If your chair posture shifts during a session, press **`Ctrl+Alt+C`** (or click **Re-Center 1-Pt** in Diagnostics / **Quick Re-Center (1-Point)** in Tray), look at the Center dot for ~0.5s, and re-zero residual drift bias without redoing all 9 targets.
+- **Offline Gaze Benchmark (`scripts/evaluate_gaze.py`)**: Benchmark all Ridge + binocular homography candidates (`iris_linear_ridge`, `avg_iris_poly2_ridge`, `appearance_linear_ridge`, `appearance_iris_linear_ridge`, `fused_head_linear_ridge`, `homography_avg_iris`, `homography_binocular_blend`) against your saved `calibration/calibration_trace.json` (or `--synthetic` without a webcam):
   ```powershell
   .\.venv\Scripts\python.exe scripts\evaluate_gaze.py --trace calibration\calibration_trace.json
   ```
 - **Delete / Recalibrate**: Use **Delete Calibration** in Diagnostics or the tray menu to clear `calibration/gaze_calibration.json`.
-- **Live UIA Target Detection & Highlight**: Toggle **Live UIA target detection** and **Highlight hovered target** in Diagnostics. EyeControl resolves accessible desktop controls under gaze (`Windows UI Automation -> Win32 geometry`), requires sustained dwell (`0.55s` default) and confidence (`>= 0.60`), and highlights eligible targets without stealing focus or clicking.
+- **Live UIA Target Detection, Magnetic Snap & Highlight**: Toggle **Live UIA target detection** and **Highlight hovered target** in Diagnostics. EyeControl resolves accessible desktop controls under gaze (`Windows UI Automation -> 42 px magnetic UIA snap -> Win32 geometry`), requires sustained dwell (`0.55s` default) and confidence (`>= 0.60`), and highlights eligible targets without stealing focus or clicking.
 - **UIA Capability Probe**: Click **Run UIA Probe** in Diagnostics (or run `--diagnostics`) to inspect foreground window, Taskbar (`Shell_TrayWnd`), and Desktop (`Progman`) UIA accessibility and DPI awareness.
 - **Gaze Cursor Preview**: Toggle **Show gaze cursor overlay** in Diagnostics to render a non-activating preview ring without moving the real OS cursor.
 - **System tray icon**: Open Diagnostics, Run/Delete Calibration, Pause/Resume Tracking, switch Scroll Mode (`Zone` / `Vertical Movement`), Exit.
