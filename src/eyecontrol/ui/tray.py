@@ -39,6 +39,7 @@ class EyeControlTray(QSystemTrayIcon):
         on_exit: Callable[[], None],
         initial_scroll_mode: ScrollMode = ScrollMode.ZONE,
         on_start_calibration: Optional[Callable[[], None]] = None,
+        on_recenter_calibration: Optional[Callable[[], None]] = None,
         on_delete_calibration: Optional[Callable[[], None]] = None,
     ) -> None:
         super().__init__(_create_tray_icon(), parent)
@@ -58,6 +59,11 @@ class EyeControlTray(QSystemTrayIcon):
             cal_action = QAction("Run 9-Point Calibration", menu)
             cal_action.triggered.connect(on_start_calibration)
             menu.addAction(cal_action)
+
+        if on_recenter_calibration is not None:
+            recenter_action = QAction("Quick Re-Center (1-Point)", menu)
+            recenter_action.triggered.connect(on_recenter_calibration)
+            menu.addAction(recenter_action)
 
         if on_delete_calibration is not None:
             del_cal_action = QAction("Delete Calibration", menu)

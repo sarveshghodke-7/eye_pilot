@@ -202,6 +202,35 @@ def test_app_controller_applies_calibration_and_suppresses_low_conf_pointer(
     assert (tmp_path / "trace.json").exists()
     assert "Unseen" in controller._diagnostics._calibration_label.text()
 
+    # Quick 1-point recentering updates bias offset and saves cleanly
+    recenter_samples = [
+        CalibrationSample(
+            target_index=0,
+            target_x=0.5,
+            target_y=0.5,
+            features=(
+                0.25 + 0.50 * 0.45,
+                0.25 + 0.50 * 0.45,
+                0.25 + 0.50 * 0.45,
+                0.25 + 0.50 * 0.45,
+                0.25 + 0.50 * 0.45,
+                0.25 + 0.50 * 0.45,
+                0.0,
+                0.0,
+                0.45,
+                0.45,
+                0.0,
+                0.0,
+            ),
+            timestamp=1.0 + i,
+            confidence=0.9,
+        )
+        for i in range(6)
+    ]
+    controller._on_recenter_completed(recenter_samples)
+    assert controller._estimator is not None
+    assert "1-pt offset" in controller._diagnostics._calibration_label.text()
+
     # High-confidence frame updates calibrated gaze and renders preview cursor overlay
     hi = TrackingSample(
         timestamp=10.0,

@@ -20,6 +20,7 @@ from eyecontrol.config.settings import CalibrationConfig
 from eyecontrol.core.events import (
     CalibrationReport,
     CalibrationSample,
+    CalibrationTarget,
     HeldOutEvaluationResult,
     TrackingSample,
 )
@@ -28,7 +29,7 @@ from eyecontrol.gaze.estimator import GazeEstimator
 
 
 class CalibrationWindow(QWidget):
-    """Active-display 9-point calibration + 5-point unseen held-out verification wizard."""
+    """Active-display 9-point calibration + 5-point unseen held-out verification + 1-pt recenter wizard."""
 
     def __init__(
         self,
@@ -40,6 +41,7 @@ class CalibrationWindow(QWidget):
         on_held_out_completed: Optional[
             Callable[[HeldOutEvaluationResult, list[CalibrationSample], list[CalibrationSample], int, int], None]
         ] = None,
+        on_recenter_completed: Optional[Callable[[list[CalibrationSample]], None]] = None,
     ) -> None:
         super().__init__(None)
         self._cfg = config
@@ -52,12 +54,20 @@ class CalibrationWindow(QWidget):
             samples_per_target=min(10, config.samples_per_target),
             min_samples_per_target=min(5, config.min_samples_per_target),
         )
-        self._stage = "calibrate"  # "calibrate" -> "held_out_test"
+        self._recenter_collector = CalibrationCollector(
+            config,
+            min_confidence=min_confidence,
+            targets=(CalibrationTarget(index=0, label="Center (Re-Center)", norm_x=0.5, norm_y=0.5),),
+            samples_per_target=12,
+            min_samples_per_target=6,
+        )
+        self._stage = "calibrate"  # "calibrate" -> "held_out_test" or "recenter"
         self._collector = self._cal_collector
         self._on_completed = on_completed
         self._on_cancelled = on_cancelled
         self._enable_held_out_test = enable_held_out_test
         self._on_held_out_completed = on_held_out_completed
+        self._on_recenter_completed = on_recenter_completed
         self._fitted_estimator: Optional[GazeEstimator] = None
         self._train_clean: list[CalibrationSample] = []
         self._latest_report: Optional[CalibrationReport] = None
@@ -183,6 +193,23 @@ class CalibrationWindow(QWidget):
         self.activateWindow()
         self.setFocus()
 
+    def start_recenter_session(self) -> None:
+        """Show a single-point Center wizard to quickly re-zero posture/drift bias."""
+        self._stage = "recenter"
+        self._collector = self._recenter_collector
+        self._recenter_collector.reset()
+        self._skip_test_btn.hide()
+        self._status_text = (
+            "Quick 1-Point Re-Center: Look directly at the green Center dot and HOLD [Space] "
+            "(~0.5s) to remove drift bias. Press [Esc] to cancel."
+        )
+        self._fit_to_primary_screen()
+        self._refresh_labels()
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        self.setFocus()
+
     def process_sample(self, sample: TrackingSample) -> None:
         """Feed one TrackingSample during calibration; collects only while user confirms."""
         if not self.isVisible():
@@ -259,8 +286,17 @@ class CalibrationWindow(QWidget):
 
         if self._stage == "calibrate":
             self.finish_and_fit()
+        elif self._stage == "recenter":
+            self.finish_recenter()
         else:
             self.finish_held_out_test()
+
+    def finish_recenter(self) -> None:
+        """Finish quick 1-point center bias capture and return clean samples."""
+        clean, _ = self._recenter_collector.build_clean_dataset()
+        self.hide()
+        if self._on_recenter_completed is not None:
+            self._on_recenter_completed(clean)
 
     def finish_and_fit(self) -> None:
         """Fit GazeEstimator and validate on held-out calibration targets."""
@@ -349,7 +385,12 @@ class CalibrationWindow(QWidget):
         count = self._collector.target_sample_count()
         total_targets = len(self._collector.targets)
         state = "CAPTURING" if self._collector.is_confirming else "READY"
-        phase_title = "9-Point Calibration" if self._stage == "calibrate" else "5-Point Unseen Test"
+        if self._stage == "calibrate":
+            phase_title = "9-Point Calibration"
+        elif self._stage == "recenter":
+            phase_title = "Quick 1-Point Re-Center"
+        else:
+            phase_title = "5-Point Unseen Test"
         self._header.setText(
             f"{phase_title} • Target {target.index + 1}/{total_targets}: {target.label} "
             f"({count}/{self._collector.samples_per_target}) • [{state}]"
@@ -390,7 +431,7 @@ class CalibrationWindow(QWidget):
             done = self._collector.target_sample_count(target.index) >= self._collector.min_samples_per_target
 
             if target.index == active_idx:
-                if self._collector.is_confirming:
+                if self._collector.is_confirming or self._stage == "recenter":
                     ring_color = QColor("#34D399")
                 elif self._stage == "held_out_test":
                     ring_color = QColor("#F59E0B")

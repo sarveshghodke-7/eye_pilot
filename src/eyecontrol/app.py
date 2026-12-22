@@ -334,6 +334,7 @@ class EyeControlAppController:
             min_confidence=settings.min_tracking_confidence,
             on_completed=self._on_calibration_completed,
             on_held_out_completed=self._on_held_out_completed,
+            on_recenter_completed=self._on_recenter_completed,
             on_cancelled=self._on_calibration_cancelled,
         )
         self._diagnostics = DiagnosticsWindow(
@@ -349,12 +350,14 @@ class EyeControlAppController:
             initial_target_highlight=self._target_highlight_enabled,
             initial_mirror_horizontal=settings.camera.mirror_horizontal,
             on_start_calibration=self.start_calibration,
+            on_recenter_calibration=self.start_recenter,
             on_delete_calibration=self.delete_calibration,
             on_pointer_preview_changed=self.set_pointer_preview,
             on_target_detection_changed=self.set_target_detection,
             on_target_highlight_changed=self.set_target_highlight,
             on_mirror_horizontal_changed=self.set_mirror_horizontal,
             on_run_uia_probe=self.run_uia_probe,
+            recenter_shortcut=settings.ui.recenter_shortcut,
         )
         self._tray = EyeControlTray(
             parent=self._diagnostics,
@@ -364,6 +367,7 @@ class EyeControlAppController:
             on_exit=self.shutdown,
             initial_scroll_mode=settings.scroll_mode,
             on_start_calibration=self.start_calibration,
+            on_recenter_calibration=self.start_recenter,
             on_delete_calibration=self.delete_calibration,
         )
 
@@ -386,7 +390,10 @@ class EyeControlAppController:
                     persisted.model_payload, report=persisted.report
                 )
                 self._latest_cal_report = persisted.report
-                self._diagnostics.update_calibration_report(persisted.report)
+                self._diagnostics.update_calibration_report(
+                    persisted.report,
+                    bias_offset=self._estimator.bias_offset,
+                )
                 self._logger.log_status(
                     "calibration_loaded",
                     self._state_machine.mode,
@@ -479,6 +486,39 @@ class EyeControlAppController:
         self._tray.update_state(self._state_machine.mode, self._state_machine.scroll_mode)
         self._logger.log_status("calibration_started", AppMode.CALIBRATION, "9-point calibration")
         self._calibration_window.start_session()
+
+    def start_recenter(self) -> None:
+        if self._state_machine.mode == AppMode.ERROR or self._estimator is None:
+            return
+        if self._state_machine.mode == AppMode.PAUSED:
+            self._worker.set_paused(False)
+            self._appearance_worker.set_paused(False)
+        self._state_machine.request_mode(AppMode.CALIBRATION)
+        self._coord_filter.reset()
+        self._dwell_tracker.reset()
+        self._gaze_cursor.hide()
+        self._target_highlight.hide()
+        self._tray.update_state(self._state_machine.mode, self._state_machine.scroll_mode)
+        self._logger.log_status("recenter_started", AppMode.CALIBRATION, "Quick 1-point re-center")
+        self._calibration_window.start_recenter_session()
+
+    def _on_recenter_completed(self, samples: list[CalibrationSample]) -> None:
+        if self._estimator is not None and self._latest_cal_report is not None and samples:
+            offset = self._estimator.recenter_from_samples([s.features for s in samples])
+            if offset is not None:
+                self._cal_store.save(self._estimator.to_payload(), self._latest_cal_report)
+                self._diagnostics.update_calibration_report(
+                    self._latest_cal_report,
+                    bias_offset=self._estimator.bias_offset,
+                )
+                self._logger.log_status(
+                    "calibration_recentered",
+                    AppMode.PREVIEW,
+                    f"1-pt offset=({offset[0]:+.3f},{offset[1]:+.3f})",
+                )
+        self._coord_filter.reset()
+        self._state_machine.request_mode(AppMode.PREVIEW)
+        self._tray.update_state(self._state_machine.mode, self._state_machine.scroll_mode)
 
     def _on_calibration_completed(self, estimator: GazeEstimator, report: CalibrationReport) -> None:
         self._estimator = estimator

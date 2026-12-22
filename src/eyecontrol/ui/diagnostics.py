@@ -55,12 +55,14 @@ class DiagnosticsWindow(QMainWindow):
         initial_target_highlight: bool = True,
         initial_mirror_horizontal: bool = True,
         on_start_calibration: Optional[Callable[[], None]] = None,
+        on_recenter_calibration: Optional[Callable[[], None]] = None,
         on_delete_calibration: Optional[Callable[[], None]] = None,
         on_pointer_preview_changed: Optional[Callable[[bool], None]] = None,
         on_target_detection_changed: Optional[Callable[[bool], None]] = None,
         on_target_highlight_changed: Optional[Callable[[bool], None]] = None,
         on_mirror_horizontal_changed: Optional[Callable[[bool], None]] = None,
         on_run_uia_probe: Optional[Callable[[], None]] = None,
+        recenter_shortcut: str = "Ctrl+Alt+C",
     ) -> None:
         super().__init__()
         self._on_toggle_pause = on_toggle_pause
@@ -68,6 +70,7 @@ class DiagnosticsWindow(QMainWindow):
         self._on_simulate_target_changed = on_simulate_target_changed
         self._on_exit = on_exit
         self._on_start_calibration = on_start_calibration
+        self._on_recenter_calibration = on_recenter_calibration
         self._on_delete_calibration = on_delete_calibration
         self._on_pointer_preview_changed = on_pointer_preview_changed
         self._on_target_detection_changed = on_target_detection_changed
@@ -126,6 +129,13 @@ class DiagnosticsWindow(QMainWindow):
         else:
             self._calibrate_btn.setEnabled(False)
         cal_row.addWidget(self._calibrate_btn)
+
+        self._recenter_btn = QPushButton(f"Re-Center 1-Pt ({recenter_shortcut})")
+        if self._on_recenter_calibration is not None:
+            self._recenter_btn.clicked.connect(self._on_recenter_calibration)
+        else:
+            self._recenter_btn.setEnabled(False)
+        cal_row.addWidget(self._recenter_btn)
 
         self._delete_cal_btn = QPushButton("Delete Calibration")
         if self._on_delete_calibration is not None:
@@ -227,6 +237,9 @@ class DiagnosticsWindow(QMainWindow):
 
         shortcut = QShortcut(QKeySequence(emergency_shortcut), self)
         shortcut.activated.connect(self._on_toggle_pause)
+        if self._on_recenter_calibration is not None:
+            recenter_sc = QShortcut(QKeySequence(recenter_shortcut), self)
+            recenter_sc.activated.connect(self._on_recenter_calibration)
 
     @property
     def show_video_enabled(self) -> bool:
@@ -282,8 +295,9 @@ class DiagnosticsWindow(QMainWindow):
         self,
         report: Optional[CalibrationReport],
         held_out: Optional[HeldOutEvaluationResult] = None,
+        bias_offset: tuple[float, float] = (0.0, 0.0),
     ) -> None:
-        """Display the current calibration CV and optional unseen 5-point evaluation summary."""
+        """Display the current calibration CV, optional unseen evaluation, and recenter offset."""
         if report is None:
             self._calibration_label.setText("Uncalibrated (using raw iris/3D proxy)")
             return
@@ -297,6 +311,10 @@ class DiagnosticsWindow(QMainWindow):
                 f" | Unseen {held_out.mean_error_px:.0f} px "
                 f"(R²={held_out.r2_x:.2f}/{held_out.r2_y:.2f})"
             )
+        if bias_offset[0] != 0.0 or bias_offset[1] != 0.0:
+            text += f" | 1-pt offset ({bias_offset[0]:+.2f}, {bias_offset[1]:+.2f})"
+        if report.head_confound_warning:
+            text += " [pose-robust]"
         self._calibration_label.setText(text)
 
     def update_target_status(
