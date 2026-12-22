@@ -100,6 +100,28 @@ def predict_homography_ensemble(
     return accum / float(len(matrices))
 
 
+def detect_head_target_confounding(
+    x: np.ndarray,
+    y: np.ndarray,
+    threshold: float = 0.72,
+) -> str:
+    """Detect whether calibration head yaw/pitch moved collinearly with screen targets."""
+    if x.shape[1] < 12 or x.shape[0] < 6:
+        return ""
+    warnings: list[str] = []
+    for label, feat_idx, tgt_idx in (("head_yaw", 10, 0), ("head_pitch", 11, 1)):
+        col = x[:, feat_idx]
+        tgt = y[:, tgt_idx]
+        if float(np.std(col)) < 0.008 or float(np.std(tgt)) < 1e-4:
+            continue
+        corr = float(np.corrcoef(col, tgt)[0, 1])
+        if math.isfinite(corr) and abs(corr) >= threshold:
+            warnings.append(f"{label} r={corr:+.2f}")
+    if not warnings:
+        return ""
+    return f"Head motion tracked targets ({', '.join(warnings)}); favoring pose-robust eye mapping."
+
+
 def _make_empty_pipeline(degree: int, alpha: float) -> Pipeline:
     steps: list[tuple[str, Any]] = [("scaler", StandardScaler())]
     if degree > 1:
@@ -125,7 +147,43 @@ class GazeEstimator:
         self._model_name = model_name
         self._pipeline: Optional[Pipeline] = None
         self._homographies: Optional[list[tuple[tuple[int, int], np.ndarray]]] = None
+        self._bias_offset: tuple[float, float] = (0.0, 0.0)
         self._report = report
+
+    @property
+    def bias_offset(self) -> tuple[float, float]:
+        return self._bias_offset
+
+    def set_bias_offset(self, offset_x: float, offset_y: float) -> tuple[float, float]:
+        """Set bounded 1-point drift correction offset applied to raw predictions."""
+        ox = max(-0.25, min(0.25, float(offset_x)))
+        oy = max(-0.25, min(0.25, float(offset_y)))
+        self._bias_offset = (ox, oy)
+        return self._bias_offset
+
+    def recenter_from_samples(
+        self,
+        feature_vectors: list[tuple[float, ...]],
+        target_x: float = 0.5,
+        target_y: float = 0.5,
+    ) -> Optional[tuple[float, float]]:
+        """Update bias offset from steady gaze samples at a known screen point (default Center)."""
+        if not self.is_fitted or not self._feature_indices or not feature_vectors:
+            return None
+        valid_rows = [
+            vec
+            for vec in feature_vectors
+            if len(vec) > max(self._feature_indices)
+            and all(math.isfinite(vec[i]) for i in self._feature_indices)
+        ]
+        if not valid_rows:
+            return None
+        raw = self._predict_batch_unadjusted(np.asarray(valid_rows, dtype=np.float64))
+        if raw is None or len(raw) == 0:
+            return None
+        med_x = float(np.median(raw[:, 0]))
+        med_y = float(np.median(raw[:, 1]))
+        return self.set_bias_offset(target_x - med_x, target_y - med_y)
 
     @property
     def is_fitted(self) -> bool:
@@ -183,29 +241,34 @@ class GazeEstimator:
         n_cols = x.shape[1]
         iris_idx = tuple(range(min(6, n_cols)))
         base_alpha = max(0.5, float(cfg.ridge_alpha))
+        confound_warning = detect_head_target_confounding(
+            x, y, threshold=cfg.head_confound_corr_threshold
+        )
+
         candidates: list[tuple[str, int, float, tuple[int, ...]]] = [
             ("iris_linear_ridge", 1, base_alpha, iris_idx),
         ]
         if n_cols >= 6:
             # Compact 2D average-iris quadratic (5 terms) avoids 27-term overfitting on 9 dots.
             candidates.append(("avg_iris_poly2_ridge", 2, max(base_alpha * 3.0, 10.0), (4, 5)))
-        if n_cols >= 10:
-            app_idx = (6, 7, 8, 9)
-            app_iris_idx = tuple(range(10))
-            compact_idx = (4, 5, 6, 7, 8, 9)
-            candidates.append(("appearance_linear_ridge", 1, base_alpha, app_idx))
-            candidates.append(("appearance_iris_linear_ridge", 1, base_alpha, app_iris_idx))
-            candidates.append(("fused_compact_linear_ridge", 1, base_alpha, compact_idx))
-        if n_cols >= 12:
-            head_compact_idx = (4, 5, 6, 7, 8, 9, 10, 11)
-            iris_head_idx = (0, 1, 2, 3, 4, 5, 10, 11)
-            avg_iris_app_head_idx = (4, 5, 6, 7, 10, 11)
-            candidates.append(("iris_head_linear_ridge", 1, max(base_alpha, 2.0), iris_head_idx))
-            candidates.append(("avg_iris_app_head_linear_ridge", 1, max(base_alpha, 2.0), avg_iris_app_head_idx))
-            candidates.append(("fused_head_compact_linear_ridge", 1, max(base_alpha, 2.5), head_compact_idx))
-            candidates.append(("fused_head_linear_ridge", 1, max(base_alpha, 3.0), tuple(range(12))))
-        elif n_cols > 6:
-            candidates.append(("iris_head_linear_ridge", 1, max(base_alpha, 3.0), tuple(range(n_cols))))
+        if not confound_warning:
+            if n_cols >= 10:
+                app_idx = (6, 7, 8, 9)
+                app_iris_idx = tuple(range(10))
+                compact_idx = (4, 5, 6, 7, 8, 9)
+                candidates.append(("appearance_linear_ridge", 1, base_alpha, app_idx))
+                candidates.append(("appearance_iris_linear_ridge", 1, base_alpha, app_iris_idx))
+                candidates.append(("fused_compact_linear_ridge", 1, base_alpha, compact_idx))
+            if n_cols >= 12:
+                head_compact_idx = (4, 5, 6, 7, 8, 9, 10, 11)
+                iris_head_idx = (0, 1, 2, 3, 4, 5, 10, 11)
+                avg_iris_app_head_idx = (4, 5, 6, 7, 10, 11)
+                candidates.append(("iris_head_linear_ridge", 1, max(base_alpha, 2.0), iris_head_idx))
+                candidates.append(("avg_iris_app_head_linear_ridge", 1, max(base_alpha, 2.0), avg_iris_app_head_idx))
+                candidates.append(("fused_head_compact_linear_ridge", 1, max(base_alpha, 2.5), head_compact_idx))
+                candidates.append(("fused_head_linear_ridge", 1, max(base_alpha, 3.0), tuple(range(12))))
+            elif n_cols > 6:
+                candidates.append(("iris_head_linear_ridge", 1, max(base_alpha, 3.0), tuple(range(n_cols))))
 
         logo = LeaveOneGroupOut()
         best_kind = "ridge"
@@ -325,6 +388,7 @@ class GazeEstimator:
             screen_height_px=screen_height_px,
             quality_passed=quality_passed,
             rejection_reason=rejection_reason,
+            head_confound_warning=confound_warning,
             per_target=tuple(per_target_metrics),
         )
 
@@ -361,12 +425,21 @@ class GazeEstimator:
         est._pipeline = final_pipe
         return (est, report)
 
-    def _predict_batch_raw(self, x_full: np.ndarray) -> Optional[np.ndarray]:
+    def _predict_batch_unadjusted(self, x_full: np.ndarray) -> Optional[np.ndarray]:
         if self._homographies:
             return predict_homography_ensemble(x_full, self._homographies)
         if self._pipeline is not None:
             return self._pipeline.predict(x_full[:, list(self._feature_indices)])
         return None
+
+    def _predict_batch_raw(self, x_full: np.ndarray) -> Optional[np.ndarray]:
+        raw = self._predict_batch_unadjusted(x_full)
+        if raw is None:
+            return None
+        ox, oy = self._bias_offset
+        if ox != 0.0 or oy != 0.0:
+            raw = raw + np.asarray([[ox, oy]], dtype=np.float64)
+        return raw
 
     def evaluate_held_out(
         self,
@@ -479,6 +552,7 @@ class GazeEstimator:
                 "estimator_type": "homography",
                 "model_name": self._model_name,
                 "feature_indices": list(self._feature_indices),
+                "bias_offset": [self._bias_offset[0], self._bias_offset[1]],
                 "homographies": [
                     {"cols": [cx, cy], "matrix": mat.tolist()}
                     for (cx, cy), mat in self._homographies
@@ -493,6 +567,7 @@ class GazeEstimator:
             "degree": self._degree,
             "alpha": self._alpha,
             "feature_indices": list(self._feature_indices),
+            "bias_offset": [self._bias_offset[0], self._bias_offset[1]],
             "n_features_in": int(scaler.n_features_in_),
             "scaler_mean": scaler.mean_.tolist(),
             "scaler_scale": scaler.scale_.tolist(),
@@ -508,6 +583,9 @@ class GazeEstimator:
     ) -> "GazeEstimator":
         """Reconstruct a fitted GazeEstimator from JSON payload without pickle."""
         model_name = str(payload.get("model_name", report.model_name if report else "ridge"))
+        raw_offset = payload.get("bias_offset", [0.0, 0.0])
+        ox = float(raw_offset[0]) if len(raw_offset) >= 2 else 0.0
+        oy = float(raw_offset[1]) if len(raw_offset) >= 2 else 0.0
         if payload.get("estimator_type") == "homography" or "homographies" in payload:
             raw_indices = payload.get("feature_indices", [0, 1, 2, 3, 4, 5])
             feature_indices = tuple(int(i) for i in raw_indices)
@@ -526,6 +604,7 @@ class GazeEstimator:
                 report=report,
             )
             est._homographies = homographies
+            est.set_bias_offset(ox, oy)
             return est
 
         degree = int(payload["degree"])
@@ -563,4 +642,5 @@ class GazeEstimator:
             report=report,
         )
         est._pipeline = pipe
+        est.set_bias_offset(ox, oy)
         return est

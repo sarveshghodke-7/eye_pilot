@@ -162,3 +162,70 @@ def test_gaze_estimator_supports_perspective_homography_and_roundtrip() -> None:
     assert p is not None
     assert p[0] == pytest.approx(0.72, abs=0.02)
     assert p[1] == pytest.approx(0.28, abs=0.02)
+
+
+def test_gaze_estimator_guards_head_confounding_and_applies_recenter_offset() -> None:
+    targets = generate_nine_point_targets(margin_norm=0.05)
+    rng = np.random.default_rng(99)
+    cal_samples: list[CalibrationSample] = []
+    for t in targets:
+        for i in range(8):
+            ix = 0.35 + 0.30 * t.norm_x + float(rng.normal(0, 0.002))
+            iy = 0.30 + 0.32 * t.norm_y + float(rng.normal(0, 0.002))
+            # Head pitch moves strongly WITH vertical targets during calibration (confounded!)
+            head_pitch = 0.10 + 0.12 * t.norm_y
+            cal_samples.append(
+                CalibrationSample(
+                    target_index=t.index,
+                    target_x=t.norm_x,
+                    target_y=t.norm_y,
+                    features=(ix, iy, ix, iy, ix, iy, 0.0, -head_pitch, t.norm_x, t.norm_y, 0.0, head_pitch),
+                    timestamp=float(i),
+                    confidence=0.9,
+                )
+            )
+
+    est, report = GazeEstimator.fit_and_evaluate(cal_samples, targets, 1536, 864)
+    assert est is not None and report.quality_passed
+    assert report.head_confound_warning != ""
+    assert "head" not in report.model_name
+
+    # Unseen targets captured with a 0.08 rad posture shift in head pitch still generalize cleanly
+    test_targets = generate_nine_point_targets(margin_norm=0.25)
+    test_samples = [
+        CalibrationSample(
+            target_index=t.index,
+            target_x=t.norm_x,
+            target_y=t.norm_y,
+            features=(
+                0.35 + 0.30 * t.norm_x,
+                0.30 + 0.32 * t.norm_y,
+                0.35 + 0.30 * t.norm_x,
+                0.30 + 0.32 * t.norm_y,
+                0.35 + 0.30 * t.norm_x,
+                0.30 + 0.32 * t.norm_y,
+                0.0,
+                -0.28,
+                0.5,
+                0.8,
+                0.0,
+                0.28,
+            ),
+            timestamp=float(t.index),
+            confidence=0.9,
+        )
+        for t in test_targets
+    ]
+    held = est.evaluate_held_out(test_samples, test_targets, 1536, 864)
+    assert held.r2_y > 0.90
+
+    # 1-point drift recentering adjusts offset cleanly and round-trips through JSON
+    off = est.recenter_from_samples(
+        [(0.35 + 0.30 * 0.44, 0.30 + 0.32 * 0.42, 0.35 + 0.30 * 0.44, 0.30 + 0.32 * 0.42, 0.35 + 0.30 * 0.44, 0.30 + 0.32 * 0.42)],
+        target_x=0.5,
+        target_y=0.5,
+    )
+    assert off is not None and off[0] == pytest.approx(0.06, abs=0.01) and off[1] == pytest.approx(0.08, abs=0.01)
+    restored = GazeEstimator.from_payload(est.to_payload(), report=report)
+    assert restored.bias_offset[0] == pytest.approx(off[0], abs=1e-6)
+    assert restored.bias_offset[1] == pytest.approx(off[1], abs=1e-6)
