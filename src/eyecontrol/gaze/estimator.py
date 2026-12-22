@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from typing import Any, Optional
 
+import cv2
 import numpy as np
 from sklearn.linear_model import Ridge
 from sklearn.metrics import r2_score
@@ -50,6 +51,55 @@ def _fit_floored_pipeline(
     return Pipeline(steps)
 
 
+def fit_homography_ensemble(
+    x: np.ndarray,
+    y: np.ndarray,
+    groups: np.ndarray,
+    col_pairs: tuple[tuple[int, int], ...],
+) -> Optional[list[tuple[tuple[int, int], np.ndarray]]]:
+    """Fit per-target median planar homographies for one or more (ix, iy) eye pairs."""
+    unique_groups = sorted({int(g) for g in groups})
+    if len(unique_groups) < 4:
+        return None
+    dst = np.asarray([y[groups == g][0] for g in unique_groups], dtype=np.float32)
+
+    matrices: list[tuple[tuple[int, int], np.ndarray]] = []
+    for cx, cy in col_pairs:
+        if max(cx, cy) >= x.shape[1]:
+            return None
+        src = np.asarray(
+            [np.median(x[groups == g][:, (cx, cy)], axis=0) for g in unique_groups],
+            dtype=np.float32,
+        )
+        mat, _ = cv2.findHomography(src, dst, method=0)
+        if mat is None or mat.shape != (3, 3) or not np.all(np.isfinite(mat)):
+            return None
+        if abs(float(np.linalg.det(mat))) < 1e-10:
+            return None
+        matrices.append(((int(cx), int(cy)), np.asarray(mat, dtype=np.float64)))
+    return matrices if matrices else None
+
+
+def predict_homography_ensemble(
+    x_full: np.ndarray,
+    matrices: list[tuple[tuple[int, int], np.ndarray]],
+) -> np.ndarray:
+    """Predict normalized (x, y) coordinates by averaging one or more planar homographies."""
+    accum = np.zeros((x_full.shape[0], 2), dtype=np.float64)
+    ones = np.ones((x_full.shape[0], 1), dtype=np.float64)
+    for (cx, cy), mat in matrices:
+        pts = np.hstack([x_full[:, (cx, cy)], ones])
+        hom = pts @ mat.T
+        denom = hom[:, 2:3]
+        safe_denom = np.where(
+            np.abs(denom) >= 1e-4,
+            denom,
+            np.where(denom >= 0.0, 1e-4, -1e-4),
+        )
+        accum += hom[:, :2] / safe_denom
+    return accum / float(len(matrices))
+
+
 def _make_empty_pipeline(degree: int, alpha: float) -> Pipeline:
     steps: list[tuple[str, Any]] = [("scaler", StandardScaler())]
     if degree > 1:
@@ -74,11 +124,12 @@ class GazeEstimator:
         self._feature_indices = tuple(feature_indices)
         self._model_name = model_name
         self._pipeline: Optional[Pipeline] = None
+        self._homographies: Optional[list[tuple[tuple[int, int], np.ndarray]]] = None
         self._report = report
 
     @property
     def is_fitted(self) -> bool:
-        return self._pipeline is not None
+        return self._pipeline is not None or bool(self._homographies)
 
     @property
     def model_name(self) -> str:
@@ -157,10 +208,12 @@ class GazeEstimator:
             candidates.append(("iris_head_linear_ridge", 1, max(base_alpha, 3.0), tuple(range(n_cols))))
 
         logo = LeaveOneGroupOut()
+        best_kind = "ridge"
         best_name = "iris_linear_ridge"
         best_deg = 1
         best_alpha = base_alpha
-        best_indices = iris_idx
+        best_indices: tuple[int, ...] = iris_idx
+        best_col_pairs: tuple[tuple[int, int], ...] = ()
         best_preds: Optional[np.ndarray] = None
         best_mean_err = float("inf")
 
@@ -180,12 +233,41 @@ class GazeEstimator:
             errs = np.linalg.norm(clipped - y, axis=1)
             mean_err = float(np.mean(errs))
             if mean_err < best_mean_err:
+                best_kind = "ridge"
                 best_mean_err = mean_err
                 best_name = name
                 best_deg = deg
                 best_alpha = alpha
                 best_indices = indices
+                best_col_pairs = ()
                 best_preds = clipped
+
+        if cfg.enable_homography and n_cols >= 6:
+            hom_candidates: list[tuple[str, tuple[tuple[int, int], ...]]] = [
+                ("homography_avg_iris", ((4, 5),)),
+                ("homography_binocular_blend", ((0, 1), (2, 3), (4, 5))),
+            ]
+            for h_name, col_pairs in hom_candidates:
+                preds = np.zeros_like(y)
+                failed = False
+                for train_idx, test_idx in logo.split(x, y, groups):
+                    mats = fit_homography_ensemble(x[train_idx], y[train_idx], groups[train_idx], col_pairs)
+                    if mats is None:
+                        failed = True
+                        break
+                    preds[test_idx] = predict_homography_ensemble(x[test_idx], mats)
+                if failed:
+                    continue
+                clipped = np.clip(preds, 0.0, 1.0)
+                errs = np.linalg.norm(clipped - y, axis=1)
+                mean_err = float(np.mean(errs))
+                if mean_err < best_mean_err:
+                    best_kind = "homography"
+                    best_mean_err = mean_err
+                    best_name = h_name
+                    best_col_pairs = col_pairs
+                    best_indices = tuple(sorted({c for pair in col_pairs for c in pair}))
+                    best_preds = clipped
 
         assert best_preds is not None
         errs_norm = np.linalg.norm(best_preds - y, axis=1)
@@ -249,6 +331,19 @@ class GazeEstimator:
         if not quality_passed:
             return (None, report)
 
+        if best_kind == "homography":
+            final_mats = fit_homography_ensemble(x, y, groups, best_col_pairs)
+            if final_mats is not None:
+                est = cls(
+                    degree=1,
+                    alpha=0.0,
+                    feature_indices=best_indices,
+                    model_name=best_name,
+                    report=report,
+                )
+                est._homographies = final_mats
+                return (est, report)
+
         x_best = x[:, list(best_indices)]
         min_scale_best = np.array(
             [0.04 if idx >= 10 else (0.04 if idx in (8, 9) else (0.025 if idx in (6, 7) else 0.020)) for idx in best_indices],
@@ -266,6 +361,13 @@ class GazeEstimator:
         est._pipeline = final_pipe
         return (est, report)
 
+    def _predict_batch_raw(self, x_full: np.ndarray) -> Optional[np.ndarray]:
+        if self._homographies:
+            return predict_homography_ensemble(x_full, self._homographies)
+        if self._pipeline is not None:
+            return self._pipeline.predict(x_full[:, list(self._feature_indices)])
+        return None
+
     def evaluate_held_out(
         self,
         samples: list[CalibrationSample],
@@ -274,7 +376,7 @@ class GazeEstimator:
         screen_height_px: int = 864,
     ) -> HeldOutEvaluationResult:
         """Evaluate the fitted model on unseen held-out target samples."""
-        if self._pipeline is None or not samples:
+        if not self.is_fitted or not samples:
             return HeldOutEvaluationResult(
                 model_name=self._model_name,
                 sample_count=len(samples),
@@ -289,11 +391,13 @@ class GazeEstimator:
             )
 
         target_map = {t.index: t for t in targets}
-        x = np.asarray([[s.features[i] for i in self._feature_indices] for s in samples], dtype=np.float64)
+        x_full = np.asarray([s.features for s in samples], dtype=np.float64)
         y = np.asarray([[s.target_x, s.target_y] for s in samples], dtype=np.float64)
         groups = np.asarray([s.target_index for s in samples], dtype=np.int64)
 
-        preds = np.clip(self._pipeline.predict(x), 0.0, 1.0)
+        raw_preds = self._predict_batch_raw(x_full)
+        assert raw_preds is not None
+        preds = np.clip(raw_preds, 0.0, 1.0)
         errs_norm = np.linalg.norm(preds - y, axis=1)
         px_diffs = np.column_stack(
             [
@@ -343,16 +447,18 @@ class GazeEstimator:
         base_confidence: float = 0.85,
     ) -> Optional[tuple[float, float, float]]:
         """Predict (norm_x, norm_y, confidence) or return None if unfit/invalid input."""
-        if self._pipeline is None or not self._feature_indices:
+        if not self.is_fitted or not self._feature_indices:
             return None
         if len(feature_vector) <= max(self._feature_indices):
             return None
-        sub_vec = [feature_vector[i] for i in self._feature_indices]
-        if not all(math.isfinite(v) for v in sub_vec):
+        if not all(math.isfinite(feature_vector[i]) for i in self._feature_indices):
             return None
 
-        arr = np.asarray([sub_vec], dtype=np.float64)
-        pred = self._pipeline.predict(arr)[0]
+        arr_full = np.asarray([feature_vector], dtype=np.float64)
+        raw_batch = self._predict_batch_raw(arr_full)
+        if raw_batch is None:
+            return None
+        pred = raw_batch[0]
         raw_x, raw_y = float(pred[0]), float(pred[1])
         if not (math.isfinite(raw_x) and math.isfinite(raw_y)):
             return None
@@ -365,12 +471,24 @@ class GazeEstimator:
         return (clamped_x, clamped_y, conf)
 
     def to_payload(self) -> dict[str, Any]:
-        """Serialize fitted sklearn Pipeline parameters to pure JSON-safe dicts/lists."""
-        if self._pipeline is None:
+        """Serialize fitted estimator parameters to pure JSON-safe dicts/lists."""
+        if not self.is_fitted:
             raise RuntimeError("Cannot serialize an unfitted GazeEstimator.")
+        if self._homographies:
+            return {
+                "estimator_type": "homography",
+                "model_name": self._model_name,
+                "feature_indices": list(self._feature_indices),
+                "homographies": [
+                    {"cols": [cx, cy], "matrix": mat.tolist()}
+                    for (cx, cy), mat in self._homographies
+                ],
+            }
+        assert self._pipeline is not None
         scaler: StandardScaler = self._pipeline.named_steps["scaler"]
         ridge: Ridge = self._pipeline.named_steps["ridge"]
         return {
+            "estimator_type": "ridge",
             "model_name": self._model_name,
             "degree": self._degree,
             "alpha": self._alpha,
@@ -389,6 +507,27 @@ class GazeEstimator:
         report: Optional[CalibrationReport] = None,
     ) -> "GazeEstimator":
         """Reconstruct a fitted GazeEstimator from JSON payload without pickle."""
+        model_name = str(payload.get("model_name", report.model_name if report else "ridge"))
+        if payload.get("estimator_type") == "homography" or "homographies" in payload:
+            raw_indices = payload.get("feature_indices", [0, 1, 2, 3, 4, 5])
+            feature_indices = tuple(int(i) for i in raw_indices)
+            homographies = [
+                (
+                    (int(item["cols"][0]), int(item["cols"][1])),
+                    np.asarray(item["matrix"], dtype=np.float64),
+                )
+                for item in payload["homographies"]
+            ]
+            est = cls(
+                degree=1,
+                alpha=0.0,
+                feature_indices=feature_indices,
+                model_name=model_name,
+                report=report,
+            )
+            est._homographies = homographies
+            return est
+
         degree = int(payload["degree"])
         alpha = float(payload["alpha"])
         n_features = int(payload["n_features_in"])
@@ -398,7 +537,6 @@ class GazeEstimator:
             if raw_indices is not None
             else tuple(range(int(payload.get("feature_count", n_features))))
         )
-        model_name = str(payload.get("model_name", report.model_name if report else "ridge"))
 
         pipe = _make_empty_pipeline(degree, alpha)
         scaler: StandardScaler = pipe.named_steps["scaler"]

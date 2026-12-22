@@ -121,3 +121,44 @@ def test_gaze_estimator_rejects_poor_or_random_calibration() -> None:
     assert est is None
     assert report.quality_passed is False
     assert "exceeds threshold" in report.rejection_reason
+
+
+def test_gaze_estimator_supports_perspective_homography_and_roundtrip() -> None:
+    targets = generate_nine_point_targets(margin_norm=0.05)
+    # Apply subtle perspective trapezoid distortion typical of a top-bezel laptop webcam
+    samples: list[CalibrationSample] = []
+    for t in targets:
+        denom = 1.0 + 0.12 * t.norm_y
+        ix = (0.32 + 0.36 * t.norm_x + 0.04 * t.norm_y) / denom
+        iy = (0.28 + 0.38 * t.norm_y) / denom
+        for i in range(6):
+            samples.append(
+                CalibrationSample(
+                    target_index=t.index,
+                    target_x=t.norm_x,
+                    target_y=t.norm_y,
+                    features=(ix, iy, ix, iy, ix, iy),
+                    timestamp=float(i),
+                    confidence=0.9,
+                )
+            )
+    est, report = GazeEstimator.fit_and_evaluate(
+        samples=samples,
+        targets=targets,
+        screen_width_px=1536,
+        screen_height_px=864,
+        config=CalibrationConfig(enable_homography=True),
+    )
+    assert est is not None and report.quality_passed
+    assert "homography" in report.model_name
+    assert report.mean_error_norm < 0.03
+
+    restored = GazeEstimator.from_payload(est.to_payload(), report=report)
+    probe = (
+        (0.32 + 0.36 * 0.72 + 0.04 * 0.28) / (1.0 + 0.12 * 0.28),
+        (0.28 + 0.38 * 0.28) / (1.0 + 0.12 * 0.28),
+    )
+    p = restored.predict((probe[0], probe[1], probe[0], probe[1], probe[0], probe[1]))
+    assert p is not None
+    assert p[0] == pytest.approx(0.72, abs=0.02)
+    assert p[1] == pytest.approx(0.28, abs=0.02)
