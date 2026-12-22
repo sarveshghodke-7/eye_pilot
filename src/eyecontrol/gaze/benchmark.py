@@ -19,7 +19,12 @@ from eyecontrol.gaze.calibration import (
     generate_five_point_test_targets,
     generate_nine_point_targets,
 )
-from eyecontrol.gaze.estimator import _fit_floored_pipeline
+from eyecontrol.gaze.estimator import (
+    _fit_floored_pipeline,
+    detect_head_target_confounding,
+    fit_homography_ensemble,
+    predict_homography_ensemble,
+)
 from eyecontrol.vision.features import FEATURE_NAMES, FEATURE_SCHEMA_VERSION
 
 
@@ -75,6 +80,35 @@ def evaluate_trace(trace: CalibrationTrace, ridge_alpha: float = 2.0) -> dict[st
 
     logo = LeaveOneGroupOut()
     model_results: list[dict[str, Any]] = []
+    confound_warning = detect_head_target_confounding(x_cal, y_cal)
+
+    def _summarize_model(name: str, cv_preds: np.ndarray, tst_preds: Optional[np.ndarray]) -> dict[str, Any]:
+        cv_err_norm = np.linalg.norm(cv_preds - y_cal, axis=1)
+        cv_err_px = np.linalg.norm(
+            np.column_stack([(cv_preds[:, 0] - y_cal[:, 0]) * w_px, (cv_preds[:, 1] - y_cal[:, 1]) * h_px]),
+            axis=1,
+        )
+        entry: dict[str, Any] = {
+            "model": name,
+            "cv_mean_norm": round(float(np.mean(cv_err_norm)), 4),
+            "cv_mean_px": round(float(np.mean(cv_err_px)), 1),
+            "cv_median_px": round(float(np.median(cv_err_px)), 1),
+            "cv_p95_px": round(float(np.percentile(cv_err_px, 95)), 1),
+            "cv_r2_x": round(float(r2_score(y_cal[:, 0], cv_preds[:, 0])), 3),
+            "cv_r2_y": round(float(r2_score(y_cal[:, 1], cv_preds[:, 1])), 3),
+        }
+        if tst_preds is not None:
+            tst_err_norm = np.linalg.norm(tst_preds - y_tst, axis=1)
+            tst_err_px = np.linalg.norm(
+                np.column_stack([(tst_preds[:, 0] - y_tst[:, 0]) * w_px, (tst_preds[:, 1] - y_tst[:, 1]) * h_px]),
+                axis=1,
+            )
+            entry["unseen_mean_norm"] = round(float(np.mean(tst_err_norm)), 4)
+            entry["unseen_mean_px"] = round(float(np.mean(tst_err_px)), 1)
+            entry["unseen_median_px"] = round(float(np.median(tst_err_px)), 1)
+            entry["unseen_r2_x"] = round(float(r2_score(y_tst[:, 0], tst_preds[:, 0])), 3)
+            entry["unseen_r2_y"] = round(float(r2_score(y_tst[:, 1], tst_preds[:, 1])), 3)
+        return entry
 
     for name, deg, alpha, indices in candidates:
         x_sub = x_cal[:, list(indices)]
@@ -88,43 +122,44 @@ def evaluate_trace(trace: CalibrationTrace, ridge_alpha: float = 2.0) -> dict[st
             pipe = _fit_floored_pipeline(x_sub[tr], y_cal[tr], deg, alpha, min_scale)
             cv_preds[te] = pipe.predict(x_sub[te])
         cv_preds = np.clip(cv_preds, 0.0, 1.0)
-        cv_err_norm = np.linalg.norm(cv_preds - y_cal, axis=1)
-        cv_err_px = np.linalg.norm(
-            np.column_stack([(cv_preds[:, 0] - y_cal[:, 0]) * w_px, (cv_preds[:, 1] - y_cal[:, 1]) * h_px]),
-            axis=1,
-        )
 
-        entry: dict[str, Any] = {
-            "model": name,
-            "cv_mean_norm": round(float(np.mean(cv_err_norm)), 4),
-            "cv_mean_px": round(float(np.mean(cv_err_px)), 1),
-            "cv_median_px": round(float(np.median(cv_err_px)), 1),
-            "cv_p95_px": round(float(np.percentile(cv_err_px, 95)), 1),
-            "cv_r2_x": round(float(r2_score(y_cal[:, 0], cv_preds[:, 0])), 3),
-            "cv_r2_y": round(float(r2_score(y_cal[:, 1], cv_preds[:, 1])), 3),
-        }
-
+        tst_preds: Optional[np.ndarray] = None
         if has_test:
             full_pipe = _fit_floored_pipeline(x_sub, y_cal, deg, alpha, min_scale)
             tst_preds = np.clip(full_pipe.predict(x_tst[:, list(indices)]), 0.0, 1.0)
-            tst_err_norm = np.linalg.norm(tst_preds - y_tst, axis=1)
-            tst_err_px = np.linalg.norm(
-                np.column_stack([(tst_preds[:, 0] - y_tst[:, 0]) * w_px, (tst_preds[:, 1] - y_tst[:, 1]) * h_px]),
-                axis=1,
-            )
-            entry["unseen_mean_norm"] = round(float(np.mean(tst_err_norm)), 4)
-            entry["unseen_mean_px"] = round(float(np.mean(tst_err_px)), 1)
-            entry["unseen_median_px"] = round(float(np.median(tst_err_px)), 1)
-            entry["unseen_r2_x"] = round(float(r2_score(y_tst[:, 0], tst_preds[:, 0])), 3)
-            entry["unseen_r2_y"] = round(float(r2_score(y_tst[:, 1], tst_preds[:, 1])), 3)
 
-        model_results.append(entry)
+        model_results.append(_summarize_model(name, cv_preds, tst_preds))
+
+    if n_cols >= 6:
+        hom_candidates: list[tuple[str, tuple[tuple[int, int], ...]]] = [
+            ("homography_avg_iris", ((4, 5),)),
+            ("homography_binocular_blend", ((0, 1), (2, 3), (4, 5))),
+        ]
+        for h_name, col_pairs in hom_candidates:
+            cv_preds = np.zeros_like(y_cal)
+            failed = False
+            for tr, te in logo.split(x_cal, y_cal, groups_cal):
+                mats = fit_homography_ensemble(x_cal[tr], y_cal[tr], groups_cal[tr], col_pairs)
+                if mats is None:
+                    failed = True
+                    break
+                cv_preds[te] = predict_homography_ensemble(x_cal[te], mats)
+            if failed:
+                continue
+            cv_preds = np.clip(cv_preds, 0.0, 1.0)
+            tst_preds = None
+            if has_test:
+                full_mats = fit_homography_ensemble(x_cal, y_cal, groups_cal, col_pairs)
+                if full_mats is not None:
+                    tst_preds = np.clip(predict_homography_ensemble(x_tst, full_mats), 0.0, 1.0)
+            model_results.append(_summarize_model(h_name, cv_preds, tst_preds))
 
     return {
         "schema_version": trace.schema_version,
         "screen_px": [trace.screen_width_px, trace.screen_height_px],
         "calibration_samples": len(trace.calibration_samples),
         "test_samples": len(trace.test_samples),
+        "head_confound_warning": confound_warning,
         "feature_correlations": correlations,
         "models": model_results,
     }
@@ -206,6 +241,8 @@ def benchmark_cli_main(argv: Optional[list[str]] = None) -> int:
         f"Trace: {report['calibration_samples']} cal samples, {report['test_samples']} unseen test samples "
         f"({report['screen_px'][0]}x{report['screen_px'][1]} px)"
     )
+    if report.get("head_confound_warning"):
+        print(f"Confounding note: {report['head_confound_warning']}")
     print("\nFeature correlations with screen target:")
     for fname, stats in report["feature_correlations"].items():
         print(
