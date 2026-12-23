@@ -147,6 +147,7 @@ class GazeEstimator:
         self._model_name = model_name
         self._pipeline: Optional[Pipeline] = None
         self._homographies: Optional[list[tuple[tuple[int, int], np.ndarray]]] = None
+        self._edge_scale: tuple[float, float, float, float] = (1.0, 0.0, 1.0, 1.0)  # (sx, bx, sy_top, sy_bot)
         self._bias_offset: tuple[float, float] = (0.0, 0.0)
         self._report = report
 
@@ -214,6 +215,7 @@ class GazeEstimator:
         screen_width_px: int = 1536,
         screen_height_px: int = 864,
         config: CalibrationConfig | None = None,
+        allow_appearance_candidates: bool = True,
     ) -> tuple[Optional["GazeEstimator"], CalibrationReport]:
         """Compare linear and polynomial Ridge models via leave-one-target-out CV."""
         cfg = config or CalibrationConfig()
@@ -254,9 +256,9 @@ class GazeEstimator:
             ("iris_linear_ridge", 1, base_alpha, iris_idx),
         ]
         if n_cols >= 6:
-            # Compact 2D average-iris quadratic (5 terms) avoids 27-term overfitting on 9 dots.
-            candidates.append(("avg_iris_poly2_ridge", 2, max(base_alpha * 3.0, 10.0), (4, 5)))
-        if not confound_warning:
+            # Compact 2D average-iris quadratic (5 terms) captures upper/lower eyelid curvature without 27-term overfit.
+            candidates.append(("avg_iris_poly2_ridge", 2, max(0.8, base_alpha * 0.8), (4, 5)))
+        if not confound_warning and allow_appearance_candidates:
             if n_cols >= 10:
                 app_idx = (6, 7, 8, 9)
                 app_iris_idx = tuple(range(10))
@@ -338,7 +340,7 @@ class GazeEstimator:
                     best_preds = clipped
 
         # Evaluate 50/50 homography + appearance-iris Ridge blend when ONNX features are unconfounded
-        if not confound_warning and cfg.enable_homography and n_cols >= 10:
+        if not confound_warning and allow_appearance_candidates and cfg.enable_homography and n_cols >= 10:
             blend_col_pairs: tuple[tuple[int, int], ...] = ((4, 5),)
             blend_ridge_idx = tuple(range(10))
             blend_alpha = max(base_alpha, 2.5)
@@ -447,6 +449,7 @@ class GazeEstimator:
                     report=report,
                 )
                 est._homographies = final_mats
+                est._fit_asymmetric_edge_scale(x, y, groups)
                 return (est, report)
 
         if best_kind == "blend":
@@ -466,6 +469,7 @@ class GazeEstimator:
                 )
                 est._homographies = final_mats
                 est._pipeline = final_pipe
+                est._fit_asymmetric_edge_scale(x, y, groups)
                 return (est, report)
 
         x_best = x[:, list(best_indices)]
@@ -483,9 +487,48 @@ class GazeEstimator:
             report=report,
         )
         est._pipeline = final_pipe
+        est._fit_asymmetric_edge_scale(x, y, groups)
         return (est, report)
 
-    def _predict_batch_unadjusted(self, x_full: np.ndarray) -> Optional[np.ndarray]:
+    def _fit_asymmetric_edge_scale(self, x: np.ndarray, y: np.ndarray, groups: np.ndarray) -> None:
+        """Fit bounded horizontal and upper/lower vertical reach scaling on target medians."""
+        raw = self._predict_batch_unscaled(x)
+        if raw is None or len(raw) == 0:
+            return
+        unique_g = sorted({int(g) for g in groups})
+        if len(unique_g) < 6:
+            return
+        pm = np.asarray([np.median(raw[groups == g], axis=0) for g in unique_g], dtype=np.float64)
+        ym = np.asarray([y[groups == g][0] for g in unique_g], dtype=np.float64)
+
+        def _bounded_slope_intercept(px: np.ndarray, tx: np.ndarray) -> tuple[float, float]:
+            if float(np.std(px)) < 0.05:
+                return (1.0, 0.0)
+            p_mean, t_mean = float(np.mean(px)), float(np.mean(tx))
+            denom = float(np.sum((px - p_mean) ** 2))
+            if denom < 1e-6:
+                return (1.0, 0.0)
+            slope = float(np.sum((px - p_mean) * (tx - t_mean)) / denom)
+            slope = max(0.88, min(1.28, slope))
+            return (slope, t_mean - slope * p_mean)
+
+        sx, bx = _bounded_slope_intercept(pm[:, 0], ym[:, 0])
+        top_mask = ym[:, 1] <= 0.52
+        bot_mask = ym[:, 1] >= 0.48
+        # Separate upper vs lower gain pinned cleanly through y=0.50 so top corners don't saturate early
+        sy_top = 1.0
+        sy_bot = 1.0
+        if int(np.sum(top_mask)) >= 2:
+            denom_t = float(np.sum((pm[top_mask, 1] - 0.5) ** 2))
+            if denom_t > 1e-4:
+                sy_top = max(0.90, min(1.32, float(np.sum((pm[top_mask, 1] - 0.5) * (ym[top_mask, 1] - 0.5)) / denom_t)))
+        if int(np.sum(bot_mask)) >= 2:
+            denom_b = float(np.sum((pm[bot_mask, 1] - 0.5) ** 2))
+            if denom_b > 1e-4:
+                sy_bot = max(0.90, min(1.32, float(np.sum((pm[bot_mask, 1] - 0.5) * (ym[bot_mask, 1] - 0.5)) / denom_b)))
+        self._edge_scale = (sx, bx, sy_top, sy_bot)
+
+    def _predict_batch_unscaled(self, x_full: np.ndarray) -> Optional[np.ndarray]:
         if self._homographies and self._pipeline is not None:
             p_hom = predict_homography_ensemble(x_full, self._homographies)
             p_pipe = self._pipeline.predict(x_full[:, list(self._feature_indices)])
@@ -495,6 +538,18 @@ class GazeEstimator:
         if self._pipeline is not None:
             return self._pipeline.predict(x_full[:, list(self._feature_indices)])
         return None
+
+    def _predict_batch_unadjusted(self, x_full: np.ndarray) -> Optional[np.ndarray]:
+        raw = self._predict_batch_unscaled(x_full)
+        if raw is None:
+            return None
+        sx, bx, sy_top, sy_bot = self._edge_scale
+        if (sx, bx, sy_top, sy_bot) == (1.0, 0.0, 1.0, 1.0):
+            return raw
+        out_x = sx * raw[:, 0] + bx
+        dy = raw[:, 1] - 0.5
+        out_y = np.where(dy < 0.0, 0.5 + sy_top * dy, 0.5 + sy_bot * dy)
+        return np.column_stack([out_x, out_y])
 
     def _predict_batch_raw(self, x_full: np.ndarray) -> Optional[np.ndarray]:
         raw = self._predict_batch_unadjusted(x_full)
@@ -621,6 +676,7 @@ class GazeEstimator:
                 "alpha": self._alpha,
                 "feature_indices": list(self._feature_indices),
                 "bias_offset": [self._bias_offset[0], self._bias_offset[1]],
+                "edge_scale": list(self._edge_scale),
                 "homographies": [
                     {"cols": [cx, cy], "matrix": mat.tolist()}
                     for (cx, cy), mat in self._homographies
@@ -637,6 +693,7 @@ class GazeEstimator:
                 "model_name": self._model_name,
                 "feature_indices": list(self._feature_indices),
                 "bias_offset": [self._bias_offset[0], self._bias_offset[1]],
+                "edge_scale": list(self._edge_scale),
                 "homographies": [
                     {"cols": [cx, cy], "matrix": mat.tolist()}
                     for (cx, cy), mat in self._homographies
@@ -652,6 +709,7 @@ class GazeEstimator:
             "alpha": self._alpha,
             "feature_indices": list(self._feature_indices),
             "bias_offset": [self._bias_offset[0], self._bias_offset[1]],
+            "edge_scale": list(self._edge_scale),
             "n_features_in": int(scaler.n_features_in_),
             "scaler_mean": scaler.mean_.tolist(),
             "scaler_scale": scaler.scale_.tolist(),
@@ -670,6 +728,12 @@ class GazeEstimator:
         raw_offset = payload.get("bias_offset", [0.0, 0.0])
         ox = float(raw_offset[0]) if len(raw_offset) >= 2 else 0.0
         oy = float(raw_offset[1]) if len(raw_offset) >= 2 else 0.0
+        raw_scale = payload.get("edge_scale", [1.0, 0.0, 1.0, 1.0])
+        edge_scale = (
+            (float(raw_scale[0]), float(raw_scale[1]), float(raw_scale[2]), float(raw_scale[3]))
+            if len(raw_scale) >= 4
+            else (1.0, 0.0, 1.0, 1.0)
+        )
         if payload.get("estimator_type") == "blend":
             raw_indices = payload.get("feature_indices", list(range(10)))
             feature_indices = tuple(int(i) for i in raw_indices)
@@ -703,6 +767,7 @@ class GazeEstimator:
             )
             est._homographies = homographies
             est._pipeline = pipe
+            est._edge_scale = edge_scale
             est.set_bias_offset(ox, oy)
             return est
         if payload.get("estimator_type") == "homography" or "homographies" in payload:
@@ -723,6 +788,7 @@ class GazeEstimator:
                 report=report,
             )
             est._homographies = homographies
+            est._edge_scale = edge_scale
             est.set_bias_offset(ox, oy)
             return est
 
@@ -761,5 +827,6 @@ class GazeEstimator:
             report=report,
         )
         est._pipeline = pipe
+        est._edge_scale = edge_scale
         est.set_bias_offset(ox, oy)
         return est

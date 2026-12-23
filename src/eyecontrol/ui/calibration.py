@@ -91,7 +91,7 @@ class CalibrationWindow(QWidget):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(24, 20, 24, 20)
+        root.setContentsMargins(24, 16, 24, 16)
 
         self._header = QLabel("9-Point Gaze Calibration (Hold Space while looking at the dot)")
         self._header.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -104,9 +104,11 @@ class CalibrationWindow(QWidget):
         self._info.setWordWrap(True)
         self._info.setStyleSheet("color: #CBD5E1; background: rgba(15, 23, 42, 170); padding: 8px; border-radius: 8px;")
 
+        # Keep top (y=0.04) and bottom (y=0.96) target rows 100% unobstructed by UI banners/buttons.
+        root.addStretch(2)
         root.addWidget(self._header)
         root.addWidget(self._info)
-        root.addStretch(1)
+        root.addStretch(5)
 
         btn_row = QHBoxLayout()
         btn_row.addStretch(1)
@@ -149,6 +151,7 @@ class CalibrationWindow(QWidget):
 
         btn_row.addStretch(1)
         root.addLayout(btn_row)
+        root.addStretch(1)
 
         self._fit_to_primary_screen()
         self._refresh_labels()
@@ -392,6 +395,26 @@ class CalibrationWindow(QWidget):
 
         final_est = self._fitted_estimator
         final_rep = self._latest_report
+        use_appearance_for_refine = True
+        if len(test_clean) >= 5 and self._train_clean:
+            # Compare Stage-1 winner vs pure eye-corner model on the unseen 5 targets;
+            # disable ONNX gaze features during refinement if ONNX drifted worse across time/pose.
+            eye_est, eye_rep = GazeEstimator.fit_and_evaluate(
+                samples=self._train_clean,
+                targets=self._cal_collector.targets,
+                screen_width_px=w,
+                screen_height_px=h,
+                config=self._cfg,
+                allow_appearance_candidates=False,
+            )
+            if eye_est is not None and eye_rep.quality_passed:
+                eye_eval = eye_est.evaluate_held_out(test_clean, self._test_collector.targets, w, h)
+                if eye_eval.mean_error_px <= held_out.mean_error_px + 2.0:
+                    use_appearance_for_refine = False
+                    if "appearance" in final_rep.model_name or "head" in final_rep.model_name or "blend" in final_rep.model_name:
+                        final_est = eye_est
+                        final_rep = eye_rep
+
         if self._cfg.refine_with_held_out_targets and len(test_clean) >= 12 and self._train_clean:
             merged_targets = self._cal_collector.targets + tuple(
                 CalibrationTarget(
@@ -420,6 +443,7 @@ class CalibrationWindow(QWidget):
                 screen_width_px=w,
                 screen_height_px=h,
                 config=self._cfg,
+                allow_appearance_candidates=use_appearance_for_refine,
             )
             if (
                 refined_est is not None
@@ -468,6 +492,12 @@ class CalibrationWindow(QWidget):
             phase_title = "Quick 1-Point Re-Center"
         else:
             phase_title = "5-Point Unseen Test"
+        if self._stage == "recenter":
+            self._header.hide()
+            self._info.hide()
+        else:
+            self._header.show()
+            self._info.show()
         self._header.setText(
             f"{phase_title} • Target {target.index + 1}/{total_targets}: {target.label} "
             f"({count}/{self._collector.samples_per_target}) • [{state}]"

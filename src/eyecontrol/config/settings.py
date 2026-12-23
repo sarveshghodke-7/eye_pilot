@@ -88,17 +88,17 @@ class AppearanceGazeConfig(BaseModel):
 class CalibrationConfig(BaseModel):
     """Configuration for 9-point gaze calibration and held-out validation."""
 
-    margin_norm: float = Field(default=0.05, ge=0.03, le=0.25)
+    margin_norm: float = Field(default=0.04, ge=0.03, le=0.25)
     samples_per_target: int = Field(default=22, ge=6, le=100)
     min_samples_per_target: int = Field(default=8, ge=4, le=60)
     settle_discard_s: float = Field(default=0.35, ge=0.0, le=1.5)
     max_acceptable_mean_error_norm: float = Field(default=0.22, ge=0.05, le=0.6)
-    ridge_alpha: float = Field(default=2.0, ge=0.01, le=100.0)
+    ridge_alpha: float = Field(default=1.5, ge=0.01, le=100.0)
     max_feature_mad_z: float = Field(default=2.4, ge=1.5, le=8.0)
     enable_homography: bool = Field(default=True)
-    head_confound_corr_threshold: float = Field(default=0.72, ge=0.4, le=0.99)
+    head_confound_corr_threshold: float = Field(default=0.50, ge=0.35, le=0.99)
     refine_with_held_out_targets: bool = Field(default=True)
-    max_recenter_offset_norm: float = Field(default=0.14, ge=0.03, le=0.25)
+    max_recenter_offset_norm: float = Field(default=0.24, ge=0.03, le=0.35)
 
 
 class FilterConfig(BaseModel):
