@@ -229,3 +229,54 @@ def test_gaze_estimator_guards_head_confounding_and_applies_recenter_offset() ->
     restored = GazeEstimator.from_payload(est.to_payload(), report=report)
     assert restored.bias_offset[0] == pytest.approx(off[0], abs=1e-6)
     assert restored.bias_offset[1] == pytest.approx(off[1], abs=1e-6)
+
+    # Extreme > max_offset_norm glance is rejected cleanly without overwriting offset
+    bad_off = est.recenter_from_samples(
+        [(0.95, 0.95, 0.95, 0.95, 0.95, 0.95)],
+        target_x=0.5,
+        target_y=0.5,
+        max_offset_norm=0.14,
+    )
+    assert bad_off is None
+    assert est.bias_offset[0] == pytest.approx(off[0], abs=1e-6)
+
+
+def test_gaze_estimator_blend_homography_app_iris_roundtrip() -> None:
+    targets = generate_nine_point_targets(margin_norm=0.05)
+    samples: list[CalibrationSample] = []
+    for t in targets:
+        for i in range(6):
+            ix = 0.30 + 0.40 * t.norm_x
+            iy = 0.30 + 0.40 * t.norm_y
+            samples.append(
+                CalibrationSample(
+                    target_index=t.index,
+                    target_x=t.norm_x,
+                    target_y=t.norm_y,
+                    features=(ix, iy, ix, iy, ix, iy, t.norm_x - 0.5, t.norm_y - 0.5, t.norm_x, t.norm_y, 0.0, 0.0),
+                    timestamp=float(i),
+                    confidence=0.9,
+                )
+            )
+    est, report = GazeEstimator.fit_and_evaluate(samples, targets, 1536, 864)
+    assert est is not None and report.quality_passed
+    # Force blend serialization check cleanly
+    est._model_name = "blend_homography_app_iris"
+    if est._pipeline is None:
+        from sklearn.linear_model import Ridge
+        from sklearn.preprocessing import StandardScaler
+        from eyecontrol.gaze.estimator import _fit_floored_pipeline
+        import numpy as np
+        x_sub = np.asarray([s.features[:10] for s in samples], dtype=np.float64)
+        y_arr = np.asarray([[s.target_x, s.target_y] for s in samples], dtype=np.float64)
+        ms = np.full(10, 0.025, dtype=np.float64)
+        est._pipeline = _fit_floored_pipeline(x_sub, y_arr, 1, 2.5, ms)
+        est._feature_indices = tuple(range(10))
+    payload = est.to_payload()
+    assert payload["estimator_type"] == "blend"
+    restored = GazeEstimator.from_payload(payload, report=report)
+    p1 = est.predict(samples[0].features)
+    p2 = restored.predict(samples[0].features)
+    assert p1 is not None and p2 is not None
+    assert p1[0] == pytest.approx(p2[0], abs=1e-6)
+    assert p1[1] == pytest.approx(p2[1], abs=1e-6)

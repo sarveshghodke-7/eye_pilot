@@ -351,6 +351,7 @@ class EyeControlAppController:
             initial_mirror_horizontal=settings.camera.mirror_horizontal,
             on_start_calibration=self.start_calibration,
             on_recenter_calibration=self.start_recenter,
+            on_reset_recenter_offset=self.reset_recenter_offset,
             on_delete_calibration=self.delete_calibration,
             on_pointer_preview_changed=self.set_pointer_preview,
             on_target_detection_changed=self.set_target_detection,
@@ -368,6 +369,7 @@ class EyeControlAppController:
             initial_scroll_mode=settings.scroll_mode,
             on_start_calibration=self.start_calibration,
             on_recenter_calibration=self.start_recenter,
+            on_reset_recenter_offset=self.reset_recenter_offset,
             on_delete_calibration=self.delete_calibration,
         )
 
@@ -504,7 +506,10 @@ class EyeControlAppController:
 
     def _on_recenter_completed(self, samples: list[CalibrationSample]) -> None:
         if self._estimator is not None and self._latest_cal_report is not None and samples:
-            offset = self._estimator.recenter_from_samples([s.features for s in samples])
+            offset = self._estimator.recenter_from_samples(
+                [s.features for s in samples],
+                max_offset_norm=self._settings.calibration.max_recenter_offset_norm,
+            )
             if offset is not None:
                 self._cal_store.save(self._estimator.to_payload(), self._latest_cal_report)
                 self._diagnostics.update_calibration_report(
@@ -516,9 +521,27 @@ class EyeControlAppController:
                     AppMode.PREVIEW,
                     f"1-pt offset=({offset[0]:+.3f},{offset[1]:+.3f})",
                 )
+            else:
+                self._logger.log_status(
+                    "calibration_recenter_rejected",
+                    AppMode.PREVIEW,
+                    "1-pt offset exceeded max_recenter_offset_norm; kept existing calibration",
+                )
         self._coord_filter.reset()
         self._state_machine.request_mode(AppMode.PREVIEW)
         self._tray.update_state(self._state_machine.mode, self._state_machine.scroll_mode)
+
+    def reset_recenter_offset(self) -> None:
+        if self._estimator is None or self._latest_cal_report is None:
+            return
+        self._estimator.set_bias_offset(0.0, 0.0)
+        self._cal_store.save(self._estimator.to_payload(), self._latest_cal_report)
+        self._diagnostics.update_calibration_report(
+            self._latest_cal_report,
+            bias_offset=(0.0, 0.0),
+        )
+        self._coord_filter.reset()
+        self._logger.log_status("calibration_offset_reset", self._state_machine.mode, "Reset 1-pt offset")
 
     def _on_calibration_completed(self, estimator: GazeEstimator, report: CalibrationReport) -> None:
         self._estimator = estimator

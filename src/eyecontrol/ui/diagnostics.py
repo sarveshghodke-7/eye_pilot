@@ -56,6 +56,7 @@ class DiagnosticsWindow(QMainWindow):
         initial_mirror_horizontal: bool = True,
         on_start_calibration: Optional[Callable[[], None]] = None,
         on_recenter_calibration: Optional[Callable[[], None]] = None,
+        on_reset_recenter_offset: Optional[Callable[[], None]] = None,
         on_delete_calibration: Optional[Callable[[], None]] = None,
         on_pointer_preview_changed: Optional[Callable[[bool], None]] = None,
         on_target_detection_changed: Optional[Callable[[bool], None]] = None,
@@ -71,6 +72,7 @@ class DiagnosticsWindow(QMainWindow):
         self._on_exit = on_exit
         self._on_start_calibration = on_start_calibration
         self._on_recenter_calibration = on_recenter_calibration
+        self._on_reset_recenter_offset = on_reset_recenter_offset
         self._on_delete_calibration = on_delete_calibration
         self._on_pointer_preview_changed = on_pointer_preview_changed
         self._on_target_detection_changed = on_target_detection_changed
@@ -136,6 +138,13 @@ class DiagnosticsWindow(QMainWindow):
         else:
             self._recenter_btn.setEnabled(False)
         cal_row.addWidget(self._recenter_btn)
+
+        self._reset_offset_btn = QPushButton("Reset Offset")
+        if self._on_reset_recenter_offset is not None:
+            self._reset_offset_btn.clicked.connect(self._on_reset_recenter_offset)
+        else:
+            self._reset_offset_btn.setEnabled(False)
+        cal_row.addWidget(self._reset_offset_btn)
 
         self._delete_cal_btn = QPushButton("Delete Calibration")
         if self._on_delete_calibration is not None:

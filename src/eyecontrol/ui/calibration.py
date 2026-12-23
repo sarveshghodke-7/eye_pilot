@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from typing import Callable, Optional
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QKeyEvent, QPainter, QPaintEvent, QPen
 from PySide6.QtWidgets import (
     QApplication,
@@ -72,6 +72,11 @@ class CalibrationWindow(QWidget):
         self._train_clean: list[CalibrationSample] = []
         self._latest_report: Optional[CalibrationReport] = None
         self._latest_held_out: Optional[HeldOutEvaluationResult] = None
+        self._recenter_timer = QTimer(self)
+        self._recenter_timer.setInterval(35)
+        self._recenter_timer.timeout.connect(self._on_recenter_tick)
+        self._recenter_countdown_start: Optional[float] = None
+        self._recenter_delay_s = 0.90
         self._status_text = (
             "Look directly at the highlighted cyan target, then HOLD [Space] (or Hold Capture) "
             "until samples fill. Press [Esc] to cancel."
@@ -171,8 +176,14 @@ class CalibrationWindow(QWidget):
         else:
             self.resize(1280, 720)
 
+    def _set_button_visibility(self, recenter: bool) -> None:
+        for btn in (self._capture_btn, self._next_btn, self._retry_btn, self._reset_btn):
+            btn.setVisible(not recenter)
+
     def start_session(self) -> None:
         """Reset calibration + held-out test state, fit to active screen, and show window."""
+        self._recenter_timer.stop()
+        self._recenter_countdown_start = None
         self._stage = "calibrate"
         self._collector = self._cal_collector
         self._cal_collector.reset()
@@ -182,6 +193,7 @@ class CalibrationWindow(QWidget):
         self._latest_report = None
         self._latest_held_out = None
         self._skip_test_btn.hide()
+        self._set_button_visibility(recenter=False)
         self._status_text = (
             "Look directly at the highlighted cyan target, then HOLD [Space] (or Hold Capture) "
             "until samples fill. Press [Esc] to cancel."
@@ -194,14 +206,17 @@ class CalibrationWindow(QWidget):
         self.setFocus()
 
     def start_recenter_session(self) -> None:
-        """Show a single-point Center wizard to quickly re-zero posture/drift bias."""
+        """Show a hands-free 1-point Center wizard that auto-captures after a brief fixation countdown."""
+        self._recenter_timer.stop()
         self._stage = "recenter"
         self._collector = self._recenter_collector
         self._recenter_collector.reset()
         self._skip_test_btn.hide()
+        self._set_button_visibility(recenter=True)
+        self._recenter_countdown_start = time.monotonic()
         self._status_text = (
-            "Quick 1-Point Re-Center: Look directly at the green Center dot and HOLD [Space] "
-            "(~0.5s) to remove drift bias. Press [Esc] to cancel."
+            "Hands-free 1-Point Re-Center: keep your eyes on the green Center dot — "
+            "auto-capturing in ~1s (or hold Space). Press [Esc] to cancel."
         )
         self._fit_to_primary_screen()
         self._refresh_labels()
@@ -209,6 +224,20 @@ class CalibrationWindow(QWidget):
         self.raise_()
         self.activateWindow()
         self.setFocus()
+        self._recenter_timer.start()
+
+    def _on_recenter_tick(self) -> None:
+        if self._stage != "recenter" or not self.isVisible():
+            self._recenter_timer.stop()
+            return
+        if self._recenter_countdown_start is None:
+            return
+        elapsed = time.monotonic() - self._recenter_countdown_start
+        if not self._collector.is_confirming and elapsed >= self._recenter_delay_s:
+            self._start_confirm()
+            self._recenter_timer.stop()
+            return
+        self.update()
 
     def process_sample(self, sample: TrackingSample) -> None:
         """Feed one TrackingSample during calibration; collects only while user confirms."""
@@ -293,6 +322,9 @@ class CalibrationWindow(QWidget):
 
     def finish_recenter(self) -> None:
         """Finish quick 1-point center bias capture and return clean samples."""
+        self._recenter_timer.stop()
+        self._recenter_countdown_start = None
+        self._set_button_visibility(recenter=False)
         clean, _ = self._recenter_collector.build_clean_dataset()
         self.hide()
         if self._on_recenter_completed is not None:
@@ -342,7 +374,7 @@ class CalibrationWindow(QWidget):
         self.update()
 
     def finish_held_out_test(self) -> None:
-        """Evaluate the fitted model on the 5 unseen interior test targets."""
+        """Evaluate on the 5 unseen targets, then optionally refine jointly across all 14 anchors."""
         if self._fitted_estimator is None or self._latest_report is None:
             return
         test_clean, _ = self._test_collector.build_clean_dataset()
@@ -357,8 +389,50 @@ class CalibrationWindow(QWidget):
             screen_height_px=h,
         )
         self._latest_held_out = held_out
+
+        final_est = self._fitted_estimator
+        final_rep = self._latest_report
+        if self._cfg.refine_with_held_out_targets and len(test_clean) >= 12 and self._train_clean:
+            merged_targets = self._cal_collector.targets + tuple(
+                CalibrationTarget(
+                    index=len(self._cal_collector.targets) + t.index,
+                    label=t.label,
+                    norm_x=t.norm_x,
+                    norm_y=t.norm_y,
+                )
+                for t in self._test_collector.targets
+            )
+            offset_idx = len(self._cal_collector.targets)
+            merged_samples = list(self._train_clean) + [
+                CalibrationSample(
+                    target_index=offset_idx + s.target_index,
+                    target_x=s.target_x,
+                    target_y=s.target_y,
+                    features=s.features,
+                    timestamp=s.timestamp,
+                    confidence=s.confidence,
+                )
+                for s in test_clean
+            ]
+            refined_est, refined_rep = GazeEstimator.fit_and_evaluate(
+                samples=merged_samples,
+                targets=merged_targets,
+                screen_width_px=w,
+                screen_height_px=h,
+                config=self._cfg,
+            )
+            if (
+                refined_est is not None
+                and refined_rep.quality_passed
+                and refined_rep.mean_error_norm <= final_rep.mean_error_norm + 0.015
+            ):
+                final_est = refined_est
+                final_rep = refined_rep
+
+        self._fitted_estimator = final_est
+        self._latest_report = final_rep
         self.hide()
-        self._on_completed(self._fitted_estimator, self._latest_report)
+        self._on_completed(final_est, final_rep)
         if self._on_held_out_completed is not None:
             self._on_held_out_completed(held_out, self._train_clean, test_clean, w, h)
 
@@ -376,6 +450,9 @@ class CalibrationWindow(QWidget):
             self._on_held_out_completed(empty_eval, self._train_clean, [], w, h)
 
     def _cancel(self) -> None:
+        self._recenter_timer.stop()
+        self._recenter_countdown_start = None
+        self._set_button_visibility(recenter=False)
         self._collector.end_confirmation()
         self.hide()
         self._on_cancelled()
@@ -443,6 +520,21 @@ class CalibrationWindow(QWidget):
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(ring_color)
                 painter.drawEllipse(px - 7, py - 7, 14, 14)
+
+                if self._stage == "recenter":
+                    painter.setFont(QFont("Segoe UI", 10, QFont.Weight.DemiBold))
+                    if self._collector.is_confirming:
+                        progress = self._collector.target_sample_count() / max(
+                            1, self._collector.samples_per_target
+                        )
+                        msg = f"Hold eyes on dot ({int(progress * 100)}%)"
+                    elif self._recenter_countdown_start is not None:
+                        rem = max(0.0, self._recenter_delay_s - (time.monotonic() - self._recenter_countdown_start))
+                        msg = f"Keep eyes on dot... {rem:.1f}s"
+                    else:
+                        msg = "Keep eyes on dot..."
+                    painter.setPen(QColor("#A7F3D0"))
+                    painter.drawText(px - 140, py + 32, 280, 26, Qt.AlignmentFlag.AlignCenter, msg)
             elif done:
                 painter.setPen(QPen(QColor("#10B981"), 2))
                 painter.setBrush(QColor(16, 185, 129, 80))

@@ -237,6 +237,24 @@ def test_app_controller_applies_calibration_and_suppresses_low_conf_pointer(
     controller._on_recenter_completed(recenter_samples)
     assert controller._estimator is not None
     assert "1-pt offset" in controller._diagnostics._calibration_label.text()
+    controller.reset_recenter_offset()
+    assert controller._estimator.bias_offset == (0.0, 0.0)
+    assert "1-pt offset" not in controller._diagnostics._calibration_label.text()
+
+    # Excessive > max_recenter_offset_norm glance is safely rejected
+    wild_samples = [
+        CalibrationSample(
+            target_index=0,
+            target_x=0.5,
+            target_y=0.5,
+            features=(0.65, 0.65, 0.65, 0.65, 0.65, 0.65, 0.0, 0.0, 0.85, 0.85, 0.0, 0.0),
+            timestamp=10.0 + i,
+            confidence=0.9,
+        )
+        for i in range(6)
+    ]
+    controller._on_recenter_completed(wild_samples)
+    assert controller._estimator.bias_offset == (0.0, 0.0)
 
     # High-confidence frame updates calibrated gaze and renders preview cursor overlay
     hi = TrackingSample(

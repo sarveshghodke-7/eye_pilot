@@ -154,6 +154,39 @@ def evaluate_trace(trace: CalibrationTrace, ridge_alpha: float = 2.0) -> dict[st
                     tst_preds = np.clip(predict_homography_ensemble(x_tst, full_mats), 0.0, 1.0)
             model_results.append(_summarize_model(h_name, cv_preds, tst_preds))
 
+    if n_cols >= 10:
+        blend_ridge_idx = list(range(10))
+        blend_alpha = max(base_alpha, 2.5)
+        blend_ms = np.array(
+            [0.04 if idx in (8, 9) else (0.025 if idx in (6, 7) else 0.020) for idx in blend_ridge_idx],
+            dtype=np.float64,
+        )
+        cv_preds = np.zeros_like(y_cal)
+        failed = False
+        for tr, te in logo.split(x_cal, y_cal, groups_cal):
+            mats = fit_homography_ensemble(x_cal[tr], y_cal[tr], groups_cal[tr], ((4, 5),))
+            if mats is None:
+                failed = True
+                break
+            pipe = _fit_floored_pipeline(x_cal[tr][:, blend_ridge_idx], y_cal[tr], 1, blend_alpha, blend_ms)
+            cv_preds[te] = 0.5 * predict_homography_ensemble(x_cal[te], mats) + 0.5 * pipe.predict(
+                x_cal[te][:, blend_ridge_idx]
+            )
+        if not failed:
+            cv_preds = np.clip(cv_preds, 0.0, 1.0)
+            tst_preds = None
+            if has_test:
+                full_mats = fit_homography_ensemble(x_cal, y_cal, groups_cal, ((4, 5),))
+                full_pipe = _fit_floored_pipeline(x_cal[:, blend_ridge_idx], y_cal, 1, blend_alpha, blend_ms)
+                if full_mats is not None:
+                    tst_preds = np.clip(
+                        0.5 * predict_homography_ensemble(x_tst, full_mats)
+                        + 0.5 * full_pipe.predict(x_tst[:, blend_ridge_idx]),
+                        0.0,
+                        1.0,
+                    )
+            model_results.append(_summarize_model("blend_homography_app_iris", cv_preds, tst_preds))
+
     return {
         "schema_version": trace.schema_version,
         "screen_px": [trace.screen_width_px, trace.screen_height_px],
