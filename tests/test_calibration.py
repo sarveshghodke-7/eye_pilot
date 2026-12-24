@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+import pytest
+
 from eyecontrol.config.settings import CalibrationConfig
 from eyecontrol.core.events import (
     CalibrationReport,
@@ -174,3 +176,27 @@ def test_five_point_test_targets_and_trace_store_roundtrip(tmp_path: Path) -> No
     assert len(loaded.calibration_samples) == 1
     assert len(loaded.test_samples) == 1
     assert loaded.screen_width_px == 1536
+
+
+def test_trace_store_saves_distinct_timestamped_files_and_skips_old_schema(tmp_path: Path) -> None:
+    traces_dir = tmp_path / "traces"
+    store = CalibrationTraceStore(traces_dir)
+    cal_targets = generate_nine_point_targets(margin_norm=0.10)
+    c_cal = CalibrationCollector(targets=cal_targets, samples_per_target=6, min_samples_per_target=1)
+    c_cal.begin_confirmation(0.0)
+    assert c_cal.add_sample(_tracking_sample(1.0, iris_x=0.2, iris_y=0.2))[0]
+    cal_clean, _ = c_cal.build_clean_dataset()
+
+    path1 = store.save(cal_clean, [], 1536, 864, recenter_enabled=False, recenter_offset=(0.01, -0.02))
+    path2 = store.save(cal_clean, [], 1536, 864, recenter_enabled=True, recenter_offset=(0.0, 0.0))
+    assert path1 != path2
+    assert path1.exists() and path2.exists()
+
+    # Old schema v3 file in the same directory should be skipped without error
+    legacy = traces_dir / "legacy_v3.json"
+    legacy.write_text('{"schema_version": 3, "feature_names": []}', encoding="utf-8")
+
+    traces, skipped = CalibrationTraceStore.scan_directory(traces_dir)
+    assert len(traces) == 2
+    assert legacy in skipped
+    assert any(not t.recenter_enabled and t.recenter_offset == pytest.approx((0.01, -0.02)) for t in traces)

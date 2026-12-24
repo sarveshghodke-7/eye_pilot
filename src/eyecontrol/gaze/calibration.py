@@ -325,6 +325,9 @@ class CalibrationTrace:
     calibration_samples: list[CalibrationSample]
     test_samples: list[CalibrationSample]
     saved_at_utc: str
+    trace_path: str = ""
+    recenter_enabled: bool = True
+    recenter_offset: tuple[float, float] = (0.0, 0.0)
 
 
 class CalibrationTraceStore:
@@ -337,31 +340,92 @@ class CalibrationTraceStore:
     def path(self) -> Path:
         return self._path
 
+    @staticmethod
+    def _build_payload(
+        calibration_samples: list[CalibrationSample],
+        test_samples: list[CalibrationSample],
+        screen_width_px: int,
+        screen_height_px: int,
+        recenter_enabled: bool = True,
+        recenter_offset: tuple[float, float] = (0.0, 0.0),
+    ) -> dict[str, object]:
+        return {
+            "schema_version": FEATURE_SCHEMA_VERSION,
+            "feature_names": list(FEATURE_NAMES),
+            "screen_width_px": int(screen_width_px),
+            "screen_height_px": int(screen_height_px),
+            "saved_at_utc": datetime.now(timezone.utc).isoformat(),
+            "recenter_enabled": bool(recenter_enabled),
+            "recenter_offset": [float(recenter_offset[0]), float(recenter_offset[1])],
+            "calibration_samples": [asdict(s) for s in calibration_samples],
+            "test_samples": [asdict(s) for s in test_samples],
+        }
+
     def save(
         self,
         calibration_samples: list[CalibrationSample],
         test_samples: list[CalibrationSample],
         screen_width_px: int,
         screen_height_px: int,
+        recenter_enabled: bool = True,
+        recenter_offset: tuple[float, float] = (0.0, 0.0),
     ) -> Path:
+        if self._path.suffix.lower() != ".json":
+            return self.save_timestamped(
+                calibration_samples=calibration_samples,
+                test_samples=test_samples,
+                screen_width_px=screen_width_px,
+                screen_height_px=screen_height_px,
+                recenter_enabled=recenter_enabled,
+                recenter_offset=recenter_offset,
+            )
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {
-            "schema_version": FEATURE_SCHEMA_VERSION,
-            "feature_names": list(FEATURE_NAMES),
-            "screen_width_px": int(screen_width_px),
-            "screen_height_px": int(screen_height_px),
-            "saved_at_utc": datetime.now(timezone.utc).isoformat(),
-            "calibration_samples": [asdict(s) for s in calibration_samples],
-            "test_samples": [asdict(s) for s in test_samples],
-        }
+        payload = self._build_payload(
+            calibration_samples=calibration_samples,
+            test_samples=test_samples,
+            screen_width_px=screen_width_px,
+            screen_height_px=screen_height_px,
+            recenter_enabled=recenter_enabled,
+            recenter_offset=recenter_offset,
+        )
         self._path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
         return self._path
 
-    def load(self) -> Optional[CalibrationTrace]:
-        if not self._path.exists():
+    def save_timestamped(
+        self,
+        calibration_samples: list[CalibrationSample],
+        test_samples: list[CalibrationSample],
+        screen_width_px: int,
+        screen_height_px: int,
+        recenter_enabled: bool = True,
+        recenter_offset: tuple[float, float] = (0.0, 0.0),
+    ) -> Path:
+        target_dir = self._path.parent if self._path.suffix.lower() == ".json" else self._path
+        target_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%fZ")
+        out_path = target_dir / f"trace_{stamp}.json"
+        counter = 1
+        while out_path.exists():
+            out_path = target_dir / f"trace_{stamp}_{counter}.json"
+            counter += 1
+        payload = self._build_payload(
+            calibration_samples=calibration_samples,
+            test_samples=test_samples,
+            screen_width_px=screen_width_px,
+            screen_height_px=screen_height_px,
+            recenter_enabled=recenter_enabled,
+            recenter_offset=recenter_offset,
+        )
+        out_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        return out_path
+
+    @staticmethod
+    def load_file(path: str | Path) -> Optional[CalibrationTrace]:
+        trace_file = Path(path)
+        if not trace_file.exists() or not trace_file.is_file():
             return None
         try:
-            raw = json.loads(self._path.read_text(encoding="utf-8"))
+            raw = json.loads(trace_file.read_text(encoding="utf-8"))
             if int(raw.get("schema_version", -1)) != FEATURE_SCHEMA_VERSION:
                 return None
             if tuple(raw.get("feature_names", ())) != FEATURE_NAMES:
@@ -388,6 +452,12 @@ class CalibrationTraceStore:
                 )
                 for item in raw.get("test_samples", ())
             ]
+            raw_offset = raw.get("recenter_offset", (0.0, 0.0))
+            offset = (
+                (float(raw_offset[0]), float(raw_offset[1]))
+                if isinstance(raw_offset, (list, tuple)) and len(raw_offset) >= 2
+                else (0.0, 0.0)
+            )
             return CalibrationTrace(
                 schema_version=int(raw["schema_version"]),
                 feature_names=tuple(raw["feature_names"]),
@@ -396,6 +466,38 @@ class CalibrationTraceStore:
                 calibration_samples=cal,
                 test_samples=tst,
                 saved_at_utc=str(raw.get("saved_at_utc", "")),
+                trace_path=str(trace_file),
+                recenter_enabled=bool(raw.get("recenter_enabled", True)),
+                recenter_offset=offset,
             )
         except Exception:
             return None
+
+    @classmethod
+    def scan_directory(cls, directory: str | Path) -> tuple[list[CalibrationTrace], list[Path]]:
+        root = Path(directory)
+        if not root.exists():
+            return ([], [])
+        if root.is_file():
+            loaded = cls.load_file(root)
+            return ([loaded], []) if loaded is not None else ([], [root])
+        traces: list[CalibrationTrace] = []
+        skipped: list[Path] = []
+        for candidate in sorted(root.glob("*.json")):
+            loaded = cls.load_file(candidate)
+            if loaded is None:
+                skipped.append(candidate)
+            else:
+                traces.append(loaded)
+        return (traces, skipped)
+
+    @classmethod
+    def list_traces(cls, directory: str | Path) -> list[CalibrationTrace]:
+        traces, _ = cls.scan_directory(directory)
+        return traces
+
+    def load(self) -> Optional[CalibrationTrace]:
+        if self._path.is_dir():
+            traces = self.list_traces(self._path)
+            return traces[-1] if traces else None
+        return self.load_file(self._path)
