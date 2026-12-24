@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Optional
 
 from pydantic import BaseModel, Field
 
@@ -99,6 +99,14 @@ class CalibrationConfig(BaseModel):
     head_confound_corr_threshold: float = Field(default=0.50, ge=0.35, le=0.99)
     refine_with_held_out_targets: bool = Field(default=True)
     max_recenter_offset_norm: float = Field(default=0.24, ge=0.03, le=0.35)
+    fixed_model_name: Optional[str] = Field(
+        default="avg_iris_poly2_ridge",
+        description="Optional fixed model name (e.g. 'avg_iris_poly2_ridge'); None runs full CV selection.",
+    )
+    allow_recenter: bool = Field(
+        default=True,
+        description="Allow 1-point drift re-centering; set False during controlled evaluation.",
+    )
 
 
 class FilterConfig(BaseModel):
@@ -162,6 +170,7 @@ class EyeControlSettings(BaseModel):
     model_path: str = Field(default="models/face_landmarker.task")
     calibration_path: str = Field(default="calibration/gaze_calibration.json")
     calibration_trace_path: str = Field(default="calibration/calibration_trace.json")
+    calibration_traces_dir: str = Field(default="calibration/traces")
     event_log_path: str = Field(default="logs/events.jsonl")
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = Field(default="INFO")
     save_raw_video: bool = Field(

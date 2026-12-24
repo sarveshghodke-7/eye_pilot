@@ -8,6 +8,7 @@ build/
 models/*.task
 models/*.onnx
 calibration/*.json
+calibration/traces/
 logs/
 *.log
 .coverage
