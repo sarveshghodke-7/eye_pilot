@@ -316,9 +316,18 @@ class EyeControlAppController:
         self._pointer_preview_enabled = settings.ui.show_gaze_cursor_overlay
         self._target_detection_enabled = settings.targets.enabled
         self._target_highlight_enabled = settings.ui.show_target_highlight_overlay
+        self._allow_recenter = bool(settings.calibration.allow_recenter)
 
         self._cal_store = CalibrationStore(settings.calibration_path)
-        self._cal_trace_store = CalibrationTraceStore(settings.calibration_trace_path)
+        trace_target = (
+            settings.calibration_trace_path
+            if (
+                settings.calibration_traces_dir == "calibration/traces"
+                and settings.calibration_trace_path != "calibration/calibration_trace.json"
+            )
+            else settings.calibration_traces_dir
+        )
+        self._cal_trace_store = CalibrationTraceStore(trace_target)
         self._estimator: Optional[GazeEstimator] = None
         self._latest_cal_report: Optional[CalibrationReport] = None
         self._coord_filter = CoordinateFilter(settings.filtering)
@@ -349,6 +358,7 @@ class EyeControlAppController:
             initial_target_detection=self._target_detection_enabled,
             initial_target_highlight=self._target_highlight_enabled,
             initial_mirror_horizontal=settings.camera.mirror_horizontal,
+            initial_allow_recenter=self._allow_recenter,
             on_start_calibration=self.start_calibration,
             on_recenter_calibration=self.start_recenter,
             on_reset_recenter_offset=self.reset_recenter_offset,
@@ -357,6 +367,7 @@ class EyeControlAppController:
             on_target_detection_changed=self.set_target_detection,
             on_target_highlight_changed=self.set_target_highlight,
             on_mirror_horizontal_changed=self.set_mirror_horizontal,
+            on_allow_recenter_changed=self.set_allow_recenter,
             on_run_uia_probe=self.run_uia_probe,
             recenter_shortcut=settings.ui.recenter_shortcut,
         )
@@ -372,6 +383,7 @@ class EyeControlAppController:
             on_reset_recenter_offset=self.reset_recenter_offset,
             on_delete_calibration=self.delete_calibration,
         )
+        self._tray.set_recenter_enabled(self._allow_recenter)
 
         self._load_persisted_calibration()
 
@@ -458,6 +470,17 @@ class EyeControlAppController:
             f"mirror_horizontal={bool(enabled)}",
         )
 
+    def set_allow_recenter(self, enabled: bool) -> None:
+        self._allow_recenter = bool(enabled)
+        self._settings.calibration.allow_recenter = self._allow_recenter
+        self._tray.set_recenter_enabled(self._allow_recenter)
+        self._diagnostics.set_allow_recenter_state(self._allow_recenter)
+        self._logger.log_status(
+            "recenter_toggled",
+            self._state_machine.mode,
+            f"allow_recenter={self._allow_recenter}",
+        )
+
     def run_uia_probe(self) -> None:
         report = run_target_capability_probe()
         self._logger.log_status(
@@ -492,6 +515,13 @@ class EyeControlAppController:
     def start_recenter(self) -> None:
         if self._state_machine.mode == AppMode.ERROR or self._estimator is None:
             return
+        if not self._allow_recenter:
+            self._logger.log_status(
+                "calibration_recenter_disabled",
+                self._state_machine.mode,
+                "1-pt re-center ignored because allow_recenter is disabled",
+            )
+            return
         if self._state_machine.mode == AppMode.PAUSED:
             self._worker.set_paused(False)
             self._appearance_worker.set_paused(False)
@@ -505,6 +535,16 @@ class EyeControlAppController:
         self._calibration_window.start_recenter_session()
 
     def _on_recenter_completed(self, samples: list[CalibrationSample]) -> None:
+        if not self._allow_recenter:
+            self._logger.log_status(
+                "calibration_recenter_disabled",
+                AppMode.PREVIEW,
+                "1-pt re-center completion ignored because allow_recenter is disabled",
+            )
+            self._coord_filter.reset()
+            self._state_machine.request_mode(AppMode.PREVIEW)
+            self._tray.update_state(self._state_machine.mode, self._state_machine.scroll_mode)
+            return
         if self._estimator is not None and self._latest_cal_report is not None and samples:
             offset = self._estimator.recenter_from_samples(
                 [s.features for s in samples],
@@ -565,13 +605,26 @@ class EyeControlAppController:
         screen_w: int,
         screen_h: int,
     ) -> None:
-        trace_path = self._cal_trace_store.save(cal_samples, test_samples, screen_w, screen_h)
-        self._diagnostics.update_calibration_report(self._latest_cal_report, eval_result)
+        offset = self._estimator.bias_offset if self._estimator is not None else (0.0, 0.0)
+        trace_path = self._cal_trace_store.save(
+            cal_samples,
+            test_samples,
+            screen_w,
+            screen_h,
+            recenter_enabled=self._allow_recenter,
+            recenter_offset=offset,
+        )
+        self._diagnostics.update_calibration_report(
+            self._latest_cal_report,
+            eval_result,
+            bias_offset=offset,
+        )
         self._logger.log_status(
             "held_out_eval",
             self._state_machine.mode,
             f"{eval_result.model_name} unseen_mean={eval_result.mean_error_px:.1f}px "
-            f"r2=({eval_result.r2_x:.2f},{eval_result.r2_y:.2f}) trace={trace_path}",
+            f"r2=({eval_result.r2_x:.2f},{eval_result.r2_y:.2f}) "
+            f"recenter_enabled={self._allow_recenter} offset=({offset[0]:+.3f},{offset[1]:+.3f}) trace={trace_path}",
         )
 
     def _on_calibration_cancelled(self) -> None:

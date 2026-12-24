@@ -256,6 +256,15 @@ def test_app_controller_applies_calibration_and_suppresses_low_conf_pointer(
     controller._on_recenter_completed(wild_samples)
     assert controller._estimator.bias_offset == (0.0, 0.0)
 
+    # Disabling 1-pt re-center blocks re-centering cleanly for clean evaluation sessions
+    controller.set_allow_recenter(False)
+    assert not controller._diagnostics._recenter_btn.isEnabled()
+    controller.start_recenter()
+    controller._on_recenter_completed(recenter_samples)
+    assert controller._estimator.bias_offset == (0.0, 0.0)
+    controller.set_allow_recenter(True)
+    assert controller._diagnostics._recenter_btn.isEnabled()
+
     # High-confidence frame updates calibrated gaze and renders preview cursor overlay
     hi = TrackingSample(
         timestamp=10.0,

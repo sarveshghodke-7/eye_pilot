@@ -54,6 +54,7 @@ class DiagnosticsWindow(QMainWindow):
         initial_target_detection: bool = True,
         initial_target_highlight: bool = True,
         initial_mirror_horizontal: bool = True,
+        initial_allow_recenter: bool = True,
         on_start_calibration: Optional[Callable[[], None]] = None,
         on_recenter_calibration: Optional[Callable[[], None]] = None,
         on_reset_recenter_offset: Optional[Callable[[], None]] = None,
@@ -62,6 +63,7 @@ class DiagnosticsWindow(QMainWindow):
         on_target_detection_changed: Optional[Callable[[bool], None]] = None,
         on_target_highlight_changed: Optional[Callable[[bool], None]] = None,
         on_mirror_horizontal_changed: Optional[Callable[[bool], None]] = None,
+        on_allow_recenter_changed: Optional[Callable[[bool], None]] = None,
         on_run_uia_probe: Optional[Callable[[], None]] = None,
         recenter_shortcut: str = "Ctrl+Alt+C",
     ) -> None:
@@ -78,6 +80,7 @@ class DiagnosticsWindow(QMainWindow):
         self._on_target_detection_changed = on_target_detection_changed
         self._on_target_highlight_changed = on_target_highlight_changed
         self._on_mirror_horizontal_changed = on_mirror_horizontal_changed
+        self._on_allow_recenter_changed = on_allow_recenter_changed
         self._on_run_uia_probe = on_run_uia_probe
 
         self.setWindowTitle("EyeControl — Diagnostics (PREVIEW ONLY)")
@@ -135,6 +138,7 @@ class DiagnosticsWindow(QMainWindow):
         self._recenter_btn = QPushButton(f"Re-Center 1-Pt ({recenter_shortcut})")
         if self._on_recenter_calibration is not None:
             self._recenter_btn.clicked.connect(self._on_recenter_calibration)
+            self._recenter_btn.setEnabled(bool(initial_allow_recenter))
         else:
             self._recenter_btn.setEnabled(False)
         cal_row.addWidget(self._recenter_btn)
@@ -179,6 +183,11 @@ class DiagnosticsWindow(QMainWindow):
         if self._on_mirror_horizontal_changed is not None:
             self._mirror_lr_cb.toggled.connect(self._on_mirror_horizontal_changed)
         target_row.addWidget(self._mirror_lr_cb)
+
+        self._allow_recenter_cb = QCheckBox("Allow 1-pt re-center")
+        self._allow_recenter_cb.setChecked(initial_allow_recenter)
+        self._allow_recenter_cb.toggled.connect(self._handle_allow_recenter_toggled)
+        target_row.addWidget(self._allow_recenter_cb)
         left_col.addLayout(target_row)
 
         btn_row = QHBoxLayout()
@@ -415,6 +424,17 @@ class DiagnosticsWindow(QMainWindow):
         self._alert_list.insertItem(0, entry)
         while self._alert_list.count() > 50:
             self._alert_list.takeItem(self._alert_list.count() - 1)
+
+    def _handle_allow_recenter_toggled(self, checked: bool) -> None:
+        self._recenter_btn.setEnabled(bool(checked and self._on_recenter_calibration is not None))
+        if self._on_allow_recenter_changed is not None:
+            self._on_allow_recenter_changed(bool(checked))
+
+    def set_allow_recenter_state(self, enabled: bool) -> None:
+        self._allow_recenter_cb.blockSignals(True)
+        self._allow_recenter_cb.setChecked(bool(enabled))
+        self._allow_recenter_cb.blockSignals(False)
+        self._recenter_btn.setEnabled(bool(enabled and self._on_recenter_calibration is not None))
 
     def closeEvent(self, event: QCloseEvent) -> None:
         # Closing the diagnostics window hides it to the tray instead of killing background preview.

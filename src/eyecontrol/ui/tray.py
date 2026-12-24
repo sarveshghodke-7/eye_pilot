@@ -61,10 +61,12 @@ class EyeControlTray(QSystemTrayIcon):
             cal_action.triggered.connect(on_start_calibration)
             menu.addAction(cal_action)
 
+        self._recenter_action: Optional[QAction] = None
         if on_recenter_calibration is not None:
             recenter_action = QAction("Quick Re-Center (1-Point)", menu)
             recenter_action.triggered.connect(on_recenter_calibration)
             menu.addAction(recenter_action)
+            self._recenter_action = recenter_action
 
         if on_reset_recenter_offset is not None:
             reset_off_action = QAction("Reset 1-Point Offset", menu)
@@ -113,6 +115,10 @@ class EyeControlTray(QSystemTrayIcon):
                 if action.text() == "Open Diagnostics":
                     action.trigger()
                     break
+
+    def set_recenter_enabled(self, enabled: bool) -> None:
+        if self._recenter_action is not None:
+            self._recenter_action.setEnabled(bool(enabled))
 
     def update_state(self, mode: AppMode, scroll_mode: ScrollMode) -> None:
         """Update tray tooltip, icon color, pause label, and scroll mode checkmarks."""
