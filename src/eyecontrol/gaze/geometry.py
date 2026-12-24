@@ -33,12 +33,15 @@ def project_gaze_to_screen_plane(
     screen_height_cm: float = 19.4,
     default_distance_cm: float = 55.0,
     mirror_horizontal: bool = True,
+    clip_output: bool = False,
 ) -> tuple[float, float]:
-    """Project a camera-space 3D gaze ray onto a normalized [0, 1] laptop monitor plane.
+    """Project a camera-space 3D gaze ray onto a normalized laptop monitor plane.
 
     Assumes the webcam sits near the top-center of the laptop bezel (x=0, y=0 in camera space,
     with screen extending downward from y=0 to y=-screen_height_cm in MediaPipe's +Y-up frame).
-    Returns bounded (proj_x, proj_y) in [0.0, 1.0].
+    Returns bounded (proj_x, proj_y) in [0.0, 1.0] when clip_output=True, or unclamped
+    [-0.75, 1.75] feature-space coordinates when clip_output=False so top-row upward rays
+    do not saturate flat at 0.0.
     """
     cam_yaw = gaze_yaw_rad if mirror_horizontal else -gaze_yaw_rad
     dx, dy, dz = gaze_angles_to_vector(cam_yaw, gaze_pitch_rad)
@@ -71,5 +74,7 @@ def project_gaze_to_screen_plane(
     else:
         proj_x = 0.5 + hit_x_cm / max(10.0, screen_width_cm)
     proj_y = -hit_y_cm / max(8.0, screen_height_cm)
-    return (max(0.0, min(1.0, proj_x)), max(0.0, min(1.0, proj_y)))
+    if clip_output:
+        return (max(0.0, min(1.0, proj_x)), max(0.0, min(1.0, proj_y)))
+    return (max(-0.75, min(1.75, proj_x)), max(-0.75, min(1.75, proj_y)))
 

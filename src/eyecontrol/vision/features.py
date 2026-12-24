@@ -34,7 +34,7 @@ LEFT_EYE_CORNERS = (362, 263)   # (inner, outer)
 RIGHT_EYE_CORNERS = (33, 133)   # (outer, inner)
 
 
-FEATURE_SCHEMA_VERSION = 3
+FEATURE_SCHEMA_VERSION = 4
 FEATURE_NAMES: tuple[str, ...] = (
     "left_iris_x",
     "left_iris_y",
@@ -237,6 +237,7 @@ class FeatureExtractor:
                 gaze_pitch_rad=app_pitch_rad,
                 facial_transform=obs.transformation_matrix,
                 mirror_horizontal=self._mirror_horizontal,
+                clip_output=False,
             )
 
             feature_vector: tuple[float, ...] = (

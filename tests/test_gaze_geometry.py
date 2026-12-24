@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from eyecontrol.gaze.geometry import gaze_angles_to_vector, project_gaze_to_screen_plane
+from eyecontrol.vision.features import FEATURE_SCHEMA_VERSION
 
 
 def test_gaze_angles_to_vector_unit_length() -> None:
@@ -43,4 +44,20 @@ def test_project_gaze_to_screen_plane_shifts_with_angles_and_head_origin() -> No
     mat_shifted[0, 3] = -5.0
     sx, _ = project_gaze_to_screen_plane(0.0, 0.0, mat_shifted, mirror_horizontal=True)
     assert sx > cx
+
+
+def test_project_gaze_does_not_saturate_top_row_by_default() -> None:
+    assert FEATURE_SCHEMA_VERSION == 4
+    mat = np.eye(4, dtype=np.float64)
+    mat[1, 3] = -9.0
+    mat[2, 3] = -55.0
+
+    # Looking steadily higher above the top bezel produces distinct negative normalized Y values
+    _, y_top_mid = project_gaze_to_screen_plane(0.0, 0.22, mat, mirror_horizontal=True)
+    _, y_top_high = project_gaze_to_screen_plane(0.0, 0.30, mat, mirror_horizontal=True)
+    assert y_top_high < y_top_mid < 0.0
+
+    # Optional preview clamping still pins to [0.0, 1.0] when requested
+    _, y_clipped = project_gaze_to_screen_plane(0.0, 0.30, mat, mirror_horizontal=True, clip_output=True)
+    assert y_clipped == 0.0
 
