@@ -395,8 +395,8 @@ class CalibrationWindow(QWidget):
 
         final_est = self._fitted_estimator
         final_rep = self._latest_report
-        use_appearance_for_refine = True
-        if len(test_clean) >= 5 and self._train_clean:
+        use_appearance_for_refine = self._cfg.fixed_model_name is None
+        if self._cfg.fixed_model_name is None and len(test_clean) >= 5 and self._train_clean:
             # Compare Stage-1 winner vs pure eye-corner model on the unseen 5 targets;
             # disable ONNX gaze features during refinement if ONNX drifted worse across time/pose.
             eye_est, eye_rep = GazeEstimator.fit_and_evaluate(

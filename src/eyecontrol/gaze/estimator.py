@@ -130,6 +130,92 @@ def _make_empty_pipeline(degree: int, alpha: float) -> Pipeline:
     return Pipeline(steps)
 
 
+def feature_min_scales(indices: tuple[int, ...] | list[int]) -> np.ndarray:
+    """Minimum StandardScaler floors preventing low-variance feature noise amplification."""
+    return np.array(
+        [
+            0.04 if idx >= 10 else (0.04 if idx in (8, 9) else (0.025 if idx in (6, 7) else 0.020))
+            for idx in indices
+        ],
+        dtype=np.float64,
+    )
+
+
+def blend_candidate_alpha(config: CalibrationConfig) -> float:
+    return max(max(0.5, float(config.ridge_alpha)), 2.5)
+
+
+def build_ridge_candidate_specs(
+    n_cols: int,
+    config: CalibrationConfig,
+    confound_warning: str = "",
+    allow_appearance_candidates: bool = True,
+    respect_fixed_model: bool = True,
+) -> list[tuple[str, int, float, tuple[int, ...]]]:
+    """Return enabled Ridge candidate specs matching CalibrationConfig and confounding checks."""
+    base_alpha = max(0.5, float(config.ridge_alpha))
+    iris_idx = tuple(range(min(6, n_cols)))
+    all_specs: list[tuple[str, int, float, tuple[int, ...]]] = [
+        ("iris_linear_ridge", 1, base_alpha, iris_idx),
+    ]
+    if n_cols >= 6:
+        # Compact 2D average-iris quadratic (5 terms) captures upper/lower eyelid curvature without 27-term overfit.
+        all_specs.append(("avg_iris_poly2_ridge", 2, max(0.8, base_alpha * 0.8), (4, 5)))
+    if not confound_warning and allow_appearance_candidates:
+        if n_cols >= 10:
+            all_specs.append(("appearance_linear_ridge", 1, base_alpha, (6, 7, 8, 9)))
+            all_specs.append(("appearance_iris_linear_ridge", 1, base_alpha, tuple(range(10))))
+            all_specs.append(("fused_compact_linear_ridge", 1, base_alpha, (4, 5, 6, 7, 8, 9)))
+        if n_cols >= 12:
+            all_specs.append(("iris_head_linear_ridge", 1, max(base_alpha, 2.0), (0, 1, 2, 3, 4, 5, 10, 11)))
+            all_specs.append(("avg_iris_app_head_linear_ridge", 1, max(base_alpha, 2.0), (4, 5, 6, 7, 10, 11)))
+            all_specs.append(
+                ("fused_head_compact_linear_ridge", 1, max(base_alpha, 2.5), (4, 5, 6, 7, 8, 9, 10, 11))
+            )
+            all_specs.append(("fused_head_linear_ridge", 1, max(base_alpha, 3.0), tuple(range(12))))
+        elif n_cols > 6:
+            all_specs.append(("iris_head_linear_ridge", 1, max(base_alpha, 3.0), tuple(range(n_cols))))
+
+    fixed = config.fixed_model_name if respect_fixed_model else None
+    if fixed:
+        return [spec for spec in all_specs if spec[0] == fixed]
+    return all_specs
+
+
+def build_homography_candidate_specs(
+    n_cols: int,
+    config: CalibrationConfig,
+    respect_fixed_model: bool = True,
+) -> list[tuple[str, tuple[tuple[int, int], ...]]]:
+    """Return enabled planar homography candidate specs matching CalibrationConfig."""
+    if not config.enable_homography or n_cols < 6:
+        return []
+    specs: list[tuple[str, tuple[tuple[int, int], ...]]] = [
+        ("homography_avg_iris", ((4, 5),)),
+        ("homography_binocular_blend", ((0, 1), (2, 3), (4, 5))),
+    ]
+    fixed = config.fixed_model_name if respect_fixed_model else None
+    if fixed:
+        return [spec for spec in specs if spec[0] == fixed]
+    return specs
+
+
+def should_evaluate_blend_candidate(
+    n_cols: int,
+    config: CalibrationConfig,
+    confound_warning: str = "",
+    allow_appearance_candidates: bool = True,
+    respect_fixed_model: bool = True,
+) -> bool:
+    """Return True when the 50/50 homography+appearance Ridge blend is eligible."""
+    if not (not confound_warning and allow_appearance_candidates and config.enable_homography and n_cols >= 10):
+        return False
+    fixed = config.fixed_model_name if respect_fixed_model else None
+    if fixed and fixed != "blend_homography_app_iris":
+        return False
+    return True
+
+
 class GazeEstimator:
     """Maps normalized eye/head feature vectors to normalized [0..1] screen coordinates."""
 
@@ -246,53 +332,51 @@ class GazeEstimator:
         groups = np.asarray([s.target_index for s in samples], dtype=np.int64)
 
         n_cols = x.shape[1]
-        iris_idx = tuple(range(min(6, n_cols)))
-        base_alpha = max(0.5, float(cfg.ridge_alpha))
         confound_warning = detect_head_target_confounding(
             x, y, threshold=cfg.head_confound_corr_threshold
         )
-
-        candidates: list[tuple[str, int, float, tuple[int, ...]]] = [
-            ("iris_linear_ridge", 1, base_alpha, iris_idx),
-        ]
-        if n_cols >= 6:
-            # Compact 2D average-iris quadratic (5 terms) captures upper/lower eyelid curvature without 27-term overfit.
-            candidates.append(("avg_iris_poly2_ridge", 2, max(0.8, base_alpha * 0.8), (4, 5)))
-        if not confound_warning and allow_appearance_candidates:
-            if n_cols >= 10:
-                app_idx = (6, 7, 8, 9)
-                app_iris_idx = tuple(range(10))
-                compact_idx = (4, 5, 6, 7, 8, 9)
-                candidates.append(("appearance_linear_ridge", 1, base_alpha, app_idx))
-                candidates.append(("appearance_iris_linear_ridge", 1, base_alpha, app_iris_idx))
-                candidates.append(("fused_compact_linear_ridge", 1, base_alpha, compact_idx))
-            if n_cols >= 12:
-                head_compact_idx = (4, 5, 6, 7, 8, 9, 10, 11)
-                iris_head_idx = (0, 1, 2, 3, 4, 5, 10, 11)
-                avg_iris_app_head_idx = (4, 5, 6, 7, 10, 11)
-                candidates.append(("iris_head_linear_ridge", 1, max(base_alpha, 2.0), iris_head_idx))
-                candidates.append(("avg_iris_app_head_linear_ridge", 1, max(base_alpha, 2.0), avg_iris_app_head_idx))
-                candidates.append(("fused_head_compact_linear_ridge", 1, max(base_alpha, 2.5), head_compact_idx))
-                candidates.append(("fused_head_linear_ridge", 1, max(base_alpha, 3.0), tuple(range(12))))
-            elif n_cols > 6:
-                candidates.append(("iris_head_linear_ridge", 1, max(base_alpha, 3.0), tuple(range(n_cols))))
+        candidates = build_ridge_candidate_specs(
+            n_cols=n_cols,
+            config=cfg,
+            confound_warning=confound_warning,
+            allow_appearance_candidates=allow_appearance_candidates,
+            respect_fixed_model=True,
+        )
+        hom_candidates = build_homography_candidate_specs(
+            n_cols=n_cols,
+            config=cfg,
+            respect_fixed_model=True,
+        )
+        use_blend = should_evaluate_blend_candidate(
+            n_cols=n_cols,
+            config=cfg,
+            confound_warning=confound_warning,
+            allow_appearance_candidates=allow_appearance_candidates,
+            respect_fixed_model=True,
+        )
+        if not candidates and not hom_candidates and not use_blend:
+            # Guard against an unavailable fixed_model_name (e.g. confounded or disabled homography)
+            candidates = build_ridge_candidate_specs(
+                n_cols=n_cols,
+                config=cfg,
+                confound_warning=confound_warning,
+                allow_appearance_candidates=allow_appearance_candidates,
+                respect_fixed_model=False,
+            )[:1]
 
         logo = LeaveOneGroupOut()
         best_kind = "ridge"
         best_name = "iris_linear_ridge"
         best_deg = 1
-        best_alpha = base_alpha
-        best_indices: tuple[int, ...] = iris_idx
+        best_alpha = max(0.5, float(cfg.ridge_alpha))
+        best_indices: tuple[int, ...] = tuple(range(min(6, n_cols)))
         best_col_pairs: tuple[tuple[int, int], ...] = ()
         best_preds: Optional[np.ndarray] = None
         best_mean_err = float("inf")
 
         for name, deg, alpha, indices in candidates:
             x_sub = x[:, list(indices)]
-            min_scale = np.array(
-                [0.04 if idx >= 10 else (0.04 if idx in (8, 9) else (0.025 if idx in (6, 7) else 0.020)) for idx in indices],
-                dtype=np.float64,
-            )
+            min_scale = feature_min_scales(indices)
 
             preds = np.zeros_like(y)
             for train_idx, test_idx in logo.split(x_sub, y, groups):
@@ -312,42 +396,34 @@ class GazeEstimator:
                 best_col_pairs = ()
                 best_preds = clipped
 
-        if cfg.enable_homography and n_cols >= 6:
-            hom_candidates: list[tuple[str, tuple[tuple[int, int], ...]]] = [
-                ("homography_avg_iris", ((4, 5),)),
-                ("homography_binocular_blend", ((0, 1), (2, 3), (4, 5))),
-            ]
-            for h_name, col_pairs in hom_candidates:
-                preds = np.zeros_like(y)
-                failed = False
-                for train_idx, test_idx in logo.split(x, y, groups):
-                    mats = fit_homography_ensemble(x[train_idx], y[train_idx], groups[train_idx], col_pairs)
-                    if mats is None:
-                        failed = True
-                        break
-                    preds[test_idx] = predict_homography_ensemble(x[test_idx], mats)
-                if failed:
-                    continue
-                clipped = np.clip(preds, 0.0, 1.0)
-                errs = np.linalg.norm(clipped - y, axis=1)
-                mean_err = float(np.mean(errs))
-                if mean_err < best_mean_err:
-                    best_kind = "homography"
-                    best_mean_err = mean_err
-                    best_name = h_name
-                    best_col_pairs = col_pairs
-                    best_indices = tuple(sorted({c for pair in col_pairs for c in pair}))
-                    best_preds = clipped
+        for h_name, col_pairs in hom_candidates:
+            preds = np.zeros_like(y)
+            failed = False
+            for train_idx, test_idx in logo.split(x, y, groups):
+                mats = fit_homography_ensemble(x[train_idx], y[train_idx], groups[train_idx], col_pairs)
+                if mats is None:
+                    failed = True
+                    break
+                preds[test_idx] = predict_homography_ensemble(x[test_idx], mats)
+            if failed:
+                continue
+            clipped = np.clip(preds, 0.0, 1.0)
+            errs = np.linalg.norm(clipped - y, axis=1)
+            mean_err = float(np.mean(errs))
+            if mean_err < best_mean_err:
+                best_kind = "homography"
+                best_mean_err = mean_err
+                best_name = h_name
+                best_col_pairs = col_pairs
+                best_indices = tuple(sorted({c for pair in col_pairs for c in pair}))
+                best_preds = clipped
 
-        # Evaluate 50/50 homography + appearance-iris Ridge blend when ONNX features are unconfounded
-        if not confound_warning and allow_appearance_candidates and cfg.enable_homography and n_cols >= 10:
+        # Evaluate 50/50 homography + appearance-iris Ridge blend when enabled & unconfounded
+        if use_blend:
             blend_col_pairs: tuple[tuple[int, int], ...] = ((4, 5),)
             blend_ridge_idx = tuple(range(10))
-            blend_alpha = max(base_alpha, 2.5)
-            blend_ms = np.array(
-                [0.04 if idx in (8, 9) else (0.025 if idx in (6, 7) else 0.020) for idx in blend_ridge_idx],
-                dtype=np.float64,
-            )
+            blend_alpha = blend_candidate_alpha(cfg)
+            blend_ms = feature_min_scales(blend_ridge_idx)
             preds = np.zeros_like(y)
             failed = False
             for train_idx, test_idx in logo.split(x, y, groups):
@@ -454,10 +530,7 @@ class GazeEstimator:
 
         if best_kind == "blend":
             final_mats = fit_homography_ensemble(x, y, groups, best_col_pairs)
-            min_scale_blend = np.array(
-                [0.04 if idx in (8, 9) else (0.025 if idx in (6, 7) else 0.020) for idx in best_indices],
-                dtype=np.float64,
-            )
+            min_scale_blend = feature_min_scales(best_indices)
             final_pipe = _fit_floored_pipeline(x[:, list(best_indices)], y, 1, best_alpha, min_scale_blend)
             if final_mats is not None:
                 est = cls(
@@ -473,10 +546,7 @@ class GazeEstimator:
                 return (est, report)
 
         x_best = x[:, list(best_indices)]
-        min_scale_best = np.array(
-            [0.04 if idx >= 10 else (0.04 if idx in (8, 9) else (0.025 if idx in (6, 7) else 0.020)) for idx in best_indices],
-            dtype=np.float64,
-        )
+        min_scale_best = feature_min_scales(best_indices)
 
         final_pipe = _fit_floored_pipeline(x_best, y, best_deg, best_alpha, min_scale_best)
         est = cls(

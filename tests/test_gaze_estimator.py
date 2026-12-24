@@ -147,7 +147,7 @@ def test_gaze_estimator_supports_perspective_homography_and_roundtrip() -> None:
         targets=targets,
         screen_width_px=1536,
         screen_height_px=864,
-        config=CalibrationConfig(enable_homography=True),
+        config=CalibrationConfig(enable_homography=True, fixed_model_name=None),
     )
     assert est is not None and report.quality_passed
     assert "homography" in report.model_name
@@ -258,7 +258,13 @@ def test_gaze_estimator_blend_homography_app_iris_roundtrip() -> None:
                     confidence=0.9,
                 )
             )
-    est, report = GazeEstimator.fit_and_evaluate(samples, targets, 1536, 864)
+    est, report = GazeEstimator.fit_and_evaluate(
+        samples,
+        targets,
+        1536,
+        864,
+        config=CalibrationConfig(fixed_model_name=None),
+    )
     assert est is not None and report.quality_passed
     # Force blend serialization check cleanly
     est._model_name = "blend_homography_app_iris"
@@ -280,3 +286,28 @@ def test_gaze_estimator_blend_homography_app_iris_roundtrip() -> None:
     assert p1 is not None and p2 is not None
     assert p1[0] == pytest.approx(p2[0], abs=1e-6)
     assert p1[1] == pytest.approx(p2[1], abs=1e-6)
+
+
+def test_gaze_estimator_defaults_to_fixed_avg_iris_poly2_ridge() -> None:
+    cfg = CalibrationConfig()
+    assert cfg.fixed_model_name == "avg_iris_poly2_ridge"
+
+    targets = generate_nine_point_targets(margin_norm=0.05)
+    samples: list[CalibrationSample] = []
+    for t in targets:
+        for i in range(6):
+            ix = 0.30 + 0.40 * t.norm_x
+            iy = 0.30 + 0.40 * t.norm_y
+            samples.append(
+                CalibrationSample(
+                    target_index=t.index,
+                    target_x=t.norm_x,
+                    target_y=t.norm_y,
+                    features=(ix, iy, ix, iy, ix, iy, t.norm_x - 0.5, t.norm_y - 0.5, t.norm_x, t.norm_y, 0.0, 0.0),
+                    timestamp=float(i),
+                    confidence=0.9,
+                )
+            )
+    est, report = GazeEstimator.fit_and_evaluate(samples, targets, 1536, 864, config=cfg)
+    assert est is not None and report.quality_passed
+    assert report.model_name == "avg_iris_poly2_ridge"
