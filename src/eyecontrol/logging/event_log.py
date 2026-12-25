@@ -57,6 +57,16 @@ class EventLogger:
         }
         self._write_record(record)
 
+    def log_tile_trial(self, mode: AppMode, outcome: dict[str, Any]) -> None:
+        """Record a Phase 2 tile-selector prompt trial without storing screen imagery."""
+        record: dict[str, Any] = {
+            "ts_utc": datetime.now(timezone.utc).isoformat(),
+            "type": "tile_trial_result",
+            "mode": mode.value,
+            **outcome,
+        }
+        self._write_record(record)
+
     def _write_record(self, record: dict[str, Any]) -> None:
         line = json.dumps(record, ensure_ascii=False)
         with self._path.open("a", encoding="utf-8") as fh:

@@ -5,7 +5,13 @@ from __future__ import annotations
 from typing import Optional
 
 from eyecontrol.config.settings import EyeControlSettings
-from eyecontrol.core.events import AppMode, IntentEvent, ScrollMode, TrackingSample
+from eyecontrol.core.events import (
+    AppMode,
+    BlinkEvent,
+    IntentEvent,
+    ScrollMode,
+    TrackingSample,
+)
 from eyecontrol.gestures.blink_detector import BlinkDetector
 from eyecontrol.gestures.recognizer import GestureRecognizer
 
@@ -136,4 +142,30 @@ class InteractionStateMachine:
         for intent in intents:
             self._intent_counts[intent.name] = self._intent_counts.get(intent.name, 0) + 1
         return intents
+
+    def poll_blink_for_preview(self, sample: TrackingSample) -> Optional[BlinkEvent]:
+        """Evaluate safety gates and BlinkDetector when tile selector owns preview intents."""
+        if self._mode in (AppMode.STARTING, AppMode.CALIBRATION, AppMode.PAUSED, AppMode.ERROR):
+            self._blink_detector.reset()
+            self._recognizer.reset()
+            self._suppressed_frames += 1
+            return None
+
+        tracking_ok = sample.face_detected and sample.confidence >= self._settings.min_tracking_confidence
+        if not tracking_ok:
+            self._blink_detector.reset()
+            self._recognizer.reset()
+            self._suppressed_frames += 1
+            return None
+
+        self._recognizer.reset()
+        return self._blink_detector.update(
+            timestamp=sample.timestamp,
+            eye_blink_left=sample.eye_blink_left,
+            eye_blink_right=sample.eye_blink_right,
+            tracking_ok=tracking_ok,
+        )
+
+    def record_external_intent(self, intent: IntentEvent) -> None:
+        self._intent_counts[intent.name] = self._intent_counts.get(intent.name, 0) + 1
 
