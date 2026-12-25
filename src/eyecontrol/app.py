@@ -21,7 +21,9 @@ from eyecontrol.core.events import (
     AppMode,
     CalibrationReport,
     HeldOutEvaluationResult,
+    IntentEvent,
     ScrollMode,
+    TargetBounds,
     TargetCandidate,
     TrackingSample,
 )
@@ -38,6 +40,7 @@ from eyecontrol.logging.event_log import EventLogger, configure_python_logging
 from eyecontrol.targets.dwell import DwellState, TargetDwellTracker
 from eyecontrol.targets.probe import run_target_capability_probe
 from eyecontrol.targets.resolver import TargetResolver, normalized_to_physical
+from eyecontrol.targets.tile_selector import TileSelectorController
 from eyecontrol.ui.calibration import CalibrationWindow
 from eyecontrol.ui.diagnostics import DiagnosticsWindow
 from eyecontrol.ui.overlay import (
@@ -46,6 +49,7 @@ from eyecontrol.ui.overlay import (
     StatusIndicatorPill,
     TargetHighlightOverlay,
 )
+from eyecontrol.ui.tile_overlay import TileSelectorOverlay
 from eyecontrol.ui.tray import EyeControlTray
 from eyecontrol.vision.appearance_gaze import (
     AppearanceGazeModel,
@@ -264,9 +268,11 @@ class VisionWorker(QThread):
 
 
 class TargetWorker(QThread):
-    """Throttled background Windows UIA / geometry target lookup thread."""
+    """Throttled background Windows UIA / geometry target lookup and region enumeration thread."""
 
     target_resolved = Signal(object)  # Optional[TargetCandidate]
+    region_targets_ready = Signal(int, object)  # (region_index, list[TargetCandidate])
+    trial_pool_ready = Signal(object)  # list[TargetCandidate]
 
     def __init__(self, settings: EyeControlSettings) -> None:
         super().__init__()
@@ -274,11 +280,32 @@ class TargetWorker(QThread):
         self._running = True
         self._lock = threading.Lock()
         self._pending: Optional[tuple[int, int, int, int]] = None
+        self._pending_region: Optional[tuple[int, TargetBounds, int, int]] = None
+        self._pending_trial_pool: Optional[tuple[TargetBounds, int, int]] = None
         self._last_probe_ts: float = 0.0
 
     def request_lookup(self, phys_x: int, phys_y: int, screen_w: int, screen_h: int) -> None:
         with self._lock:
             self._pending = (phys_x, phys_y, screen_w, screen_h)
+
+    def request_region_enum(
+        self,
+        region_index: int,
+        region_bounds: TargetBounds,
+        screen_w: int,
+        screen_h: int,
+    ) -> None:
+        with self._lock:
+            self._pending_region = (int(region_index), region_bounds, int(screen_w), int(screen_h))
+
+    def request_trial_pool_enum(
+        self,
+        screen_bounds: TargetBounds,
+        screen_w: int,
+        screen_h: int,
+    ) -> None:
+        with self._lock:
+            self._pending_trial_pool = (screen_bounds, int(screen_w), int(screen_h))
 
     def stop(self) -> None:
         self._running = False
@@ -286,7 +313,34 @@ class TargetWorker(QThread):
     def run(self) -> None:
         resolver = TargetResolver(self._settings.targets)
         interval_s = self._settings.targets.probe_interval_ms / 1000.0
+        max_scan = int(self._settings.tile_selector.max_region_scan_nodes)
         while self._running:
+            with self._lock:
+                trial_req = self._pending_trial_pool
+                self._pending_trial_pool = None
+                region_req = self._pending_region
+                self._pending_region = None
+
+            if trial_req is not None:
+                cands = resolver.enumerate_region(
+                    trial_req[0],
+                    screen_width_px=trial_req[1],
+                    screen_height_px=trial_req[2],
+                    max_scan=max(max_scan, 380),
+                )
+                self.trial_pool_ready.emit(cands)
+                continue
+
+            if region_req is not None:
+                cands = resolver.enumerate_region(
+                    region_req[1],
+                    screen_width_px=region_req[2],
+                    screen_height_px=region_req[3],
+                    max_scan=max_scan,
+                )
+                self.region_targets_ready.emit(region_req[0], cands)
+                continue
+
             now = time.monotonic()
             req: Optional[tuple[int, int, int, int]] = None
             if (now - self._last_probe_ts) >= interval_s:
@@ -333,10 +387,14 @@ class EyeControlAppController:
         self._coord_filter = CoordinateFilter(settings.filtering)
         self._dwell_tracker = TargetDwellTracker(settings.targets)
         self._latest_candidate: Optional[TargetCandidate] = None
+        self._tile_selector = TileSelectorController(settings.tile_selector)
+        if settings.tile_selector.enabled:
+            self._tile_selector.activate()
 
         self._overlay = AlertOverlay(settings.ui)
         self._gaze_cursor = GazeCursorOverlay(radius_px=settings.ui.gaze_cursor_radius_px)
         self._target_highlight = TargetHighlightOverlay()
+        self._tile_overlay = TileSelectorOverlay()
         self._pill = StatusIndicatorPill()
         self._calibration_window = CalibrationWindow(
             config=settings.calibration,
@@ -359,6 +417,7 @@ class EyeControlAppController:
             initial_target_highlight=self._target_highlight_enabled,
             initial_mirror_horizontal=settings.camera.mirror_horizontal,
             initial_allow_recenter=self._allow_recenter,
+            initial_tile_selector=self._tile_selector.active,
             on_start_calibration=self.start_calibration,
             on_recenter_calibration=self.start_recenter,
             on_reset_recenter_offset=self.reset_recenter_offset,
@@ -368,8 +427,12 @@ class EyeControlAppController:
             on_target_highlight_changed=self.set_target_highlight,
             on_mirror_horizontal_changed=self.set_mirror_horizontal,
             on_allow_recenter_changed=self.set_allow_recenter,
+            on_tile_selector_changed=self.set_tile_selector_enabled,
+            on_toggle_tile_trial=self.toggle_tile_trial,
+            on_cancel_tile_selector=self.cancel_tile_selector,
             on_run_uia_probe=self.run_uia_probe,
             recenter_shortcut=settings.ui.recenter_shortcut,
+            tile_selector_shortcut=settings.ui.tile_selector_shortcut,
         )
         self._tray = EyeControlTray(
             parent=self._diagnostics,
@@ -382,8 +445,11 @@ class EyeControlAppController:
             on_recenter_calibration=self.start_recenter,
             on_reset_recenter_offset=self.reset_recenter_offset,
             on_delete_calibration=self.delete_calibration,
+            on_toggle_tile_selector=self.toggle_tile_selector,
+            on_toggle_tile_trial=self.toggle_tile_trial,
         )
         self._tray.set_recenter_enabled(self._allow_recenter)
+        self._tray.set_tile_selector_checked(self._tile_selector.active)
 
         self._load_persisted_calibration()
 
@@ -395,6 +461,8 @@ class EyeControlAppController:
 
         self._target_worker = TargetWorker(settings)
         self._target_worker.target_resolved.connect(self._on_target_resolved)
+        self._target_worker.region_targets_ready.connect(self._on_region_targets_ready)
+        self._target_worker.trial_pool_ready.connect(self._on_trial_pool_ready)
 
     def _load_persisted_calibration(self) -> None:
         persisted = self._cal_store.load()
@@ -480,6 +548,129 @@ class EyeControlAppController:
             self._state_machine.mode,
             f"allow_recenter={self._allow_recenter}",
         )
+
+    def _screen_phys_geometry(self) -> tuple[int, int, int, int, float]:
+        screen = QApplication.primaryScreen()
+        if screen is None:
+            return (0, 0, 1536, 864, 1.0)
+        geo = screen.geometry()
+        return (
+            geo.left(),
+            geo.top(),
+            max(1, geo.width()),
+            max(1, geo.height()),
+            max(1.0, float(screen.devicePixelRatio())),
+        )
+
+    def set_tile_selector_enabled(self, enabled: bool) -> None:
+        enabled = bool(enabled)
+        if enabled:
+            self._tile_selector.activate()
+            self._dwell_tracker.reset()
+            self._target_highlight.hide()
+        else:
+            self._tile_selector.deactivate()
+            self._tile_overlay.update_snapshot(None)
+        snap = self._tile_selector.snapshot()
+        self._tile_overlay.update_snapshot(snap if enabled and self._state_machine.mode == AppMode.PREVIEW else None)
+        self._tray.set_tile_selector_checked(enabled)
+        self._diagnostics.set_tile_selector_state(enabled, trial_active=snap.trial_active)
+        self._diagnostics.update_tile_selector_status(snap)
+        self._logger.log_status("tile_selector_toggled", self._state_machine.mode, f"enabled={enabled}")
+
+    def toggle_tile_selector(self) -> None:
+        self.set_tile_selector_enabled(not self._tile_selector.active)
+
+    def toggle_tile_trial(self) -> None:
+        if self._tile_selector.trial_manager.active:
+            stats = self._tile_selector.trial_manager.stats_text()
+            self._tile_selector.trial_manager.stop()
+            snap = self._tile_selector.snapshot()
+            self._tile_overlay.update_snapshot(snap if snap.active else None)
+            self._diagnostics.update_tile_selector_status(snap)
+            self._logger.log_status("tile_trial_stopped", self._state_machine.mode, stats)
+            return
+        if not self._tile_selector.active:
+            self.set_tile_selector_enabled(True)
+        left, top, width, height, dpr = self._screen_phys_geometry()
+        phys_w = int(round(width * dpr))
+        phys_h = int(round(height * dpr))
+        screen_bounds = TargetBounds(
+            int(round(left * dpr)),
+            int(round(top * dpr)),
+            int(round((left + width) * dpr)),
+            int(round((top + height) * dpr)),
+        )
+        self._target_worker.request_trial_pool_enum(screen_bounds, phys_w, phys_h)
+
+    def start_tile_trial_with_targets(self, targets: list[TargetCandidate]) -> Optional[TargetCandidate]:
+        if not self._tile_selector.active:
+            self.set_tile_selector_enabled(True)
+        left, top, width, height, dpr = self._screen_phys_geometry()
+        intended = self._tile_selector.trial_manager.start(
+            candidate_pool=targets,
+            timestamp=time.monotonic(),
+            regions=self._tile_selector.regions,
+            screen_left_px=left,
+            screen_top_px=top,
+            screen_width_px=width,
+            screen_height_px=height,
+            device_pixel_ratio=dpr,
+        )
+        snap = self._tile_selector.snapshot()
+        self._tile_overlay.update_snapshot(snap if self._state_machine.mode == AppMode.PREVIEW else None)
+        self._diagnostics.update_tile_selector_status(snap)
+        if intended is not None:
+            self._logger.log_status(
+                "tile_trial_started",
+                self._state_machine.mode,
+                f"pool={len(targets)} prompt='{intended.label}'",
+            )
+        else:
+            self._logger.log_status(
+                "tile_trial_empty",
+                self._state_machine.mode,
+                "No actionable UIA targets found for trial test",
+            )
+        return intended
+
+    def _on_trial_pool_ready(self, targets_obj: object) -> None:
+        targets = targets_obj if isinstance(targets_obj, list) else []
+        self.start_tile_trial_with_targets(targets)
+
+    def _on_region_targets_ready(self, region_index: int, targets_obj: object) -> None:
+        targets = targets_obj if isinstance(targets_obj, list) else []
+        self._tile_selector.set_region_targets(region_index, targets)
+        snap = self._tile_selector.snapshot()
+        self._tile_overlay.update_snapshot(snap if self._state_machine.mode == AppMode.PREVIEW else None)
+        self._diagnostics.update_tile_selector_status(snap)
+
+    def cancel_tile_selector(self) -> None:
+        if not self._tile_selector.active:
+            return
+        now = time.monotonic()
+        intent = self._tile_selector.cancel(now, reason="Easy cancel")
+        if (
+            intent is not None
+            and "trial" in intent.reason.lower()
+            and self._tile_selector.trial_manager.active
+        ):
+            outcome = self._tile_selector.trial_manager.record_cancel(now)
+            if outcome is not None:
+                self._logger.log_tile_trial(self._state_machine.mode, outcome.to_log_dict())
+        if intent is not None:
+            self._emit_preview_intent(intent)
+        snap = self._tile_selector.snapshot()
+        self._tile_overlay.update_snapshot(snap if self._state_machine.mode == AppMode.PREVIEW else None)
+        self._diagnostics.update_tile_selector_status(snap)
+
+    def _emit_preview_intent(self, intent: IntentEvent) -> None:
+        self._state_machine.record_external_intent(intent)
+        alert = self._policy.evaluate(self._state_machine.mode, intent)
+        if alert is not None:
+            self._overlay.show_alert(alert)
+            self._diagnostics.append_alert(alert)
+            self._logger.log_alert(alert, self._state_machine.mode)
 
     def run_uia_probe(self) -> None:
         report = run_target_capability_probe()
@@ -665,6 +856,7 @@ class EyeControlAppController:
             self._dwell_tracker.reset()
             self._gaze_cursor.hide()
             self._target_highlight.hide()
+            self._tile_overlay.update_snapshot(None)
             self._logger.log_status("paused", self._state_machine.mode, "User paused preview")
 
         self._tray.update_state(self._state_machine.mode, self._state_machine.scroll_mode)
@@ -686,6 +878,7 @@ class EyeControlAppController:
         if self._state_machine.mode == AppMode.CALIBRATION:
             self._gaze_cursor.hide()
             self._target_highlight.hide()
+            self._tile_overlay.update_snapshot(None)
             self._calibration_window.process_sample(sample)
             self._pill.update_status(self._state_machine.mode, self._camera_active, sample.face_detected)
             self._diagnostics.update_state(
@@ -698,41 +891,84 @@ class EyeControlAppController:
             return
 
         sample = self._apply_gaze_estimation_and_filter(sample)
-        sample = self._apply_target_resolution_and_dwell(sample)
 
-        if self._simulate_target and sample.face_detected:
-            sample = TrackingSample(
-                timestamp=sample.timestamp,
-                face_detected=sample.face_detected,
-                confidence=sample.confidence,
-                eye_blink_left=sample.eye_blink_left,
-                eye_blink_right=sample.eye_blink_right,
-                gaze_x=sample.gaze_x,
-                gaze_y=sample.gaze_y,
+        if self._tile_selector.active:
+            self._target_highlight.hide()
+            tracking_ok = (
+                sample.face_detected
+                and sample.confidence >= self._settings.min_tracking_confidence
+                and self._state_machine.mode == AppMode.PREVIEW
+            )
+            self._tile_selector.update_gaze(
+                sample.timestamp,
+                sample.gaze_x,
+                sample.gaze_y,
                 gaze_valid=sample.gaze_valid,
-                gaze_calibrated=sample.gaze_calibrated,
-                has_appearance_gaze=sample.has_appearance_gaze,
-                feature_vector=sample.feature_vector,
-                head_yaw_deg=sample.head_yaw_deg,
-                head_pitch_deg=sample.head_pitch_deg,
-                head_roll_deg=sample.head_roll_deg,
-                active_window_title=sample.active_window_title,
-                has_eligible_target=True,
-                target_id="sim:demo-target",
-                target_label="Simulated Desktop Target",
+                tracking_ok=tracking_ok,
+                blink_active=not sample.gaze_valid,
+            )
+            blink_event = self._state_machine.poll_blink_for_preview(sample)
+            if blink_event is not None:
+                intent, locked_region, outcome = self._tile_selector.handle_blink(
+                    blink_event.pattern,
+                    blink_event.timestamp,
+                )
+                if locked_region is not None:
+                    left, top, width, height, dpr = self._screen_phys_geometry()
+                    reg_bounds = locked_region.to_physical_bounds(left, top, width, height, device_pixel_ratio=dpr)
+                    self._target_worker.request_region_enum(
+                        locked_region.index,
+                        reg_bounds,
+                        int(round(width * dpr)),
+                        int(round(height * dpr)),
+                    )
+                if outcome is not None:
+                    self._logger.log_tile_trial(self._state_machine.mode, outcome.to_log_dict())
+                if intent is not None:
+                    self._emit_preview_intent(intent)
+            snap = self._tile_selector.snapshot()
+            self._tile_overlay.update_snapshot(snap if self._state_machine.mode == AppMode.PREVIEW else None)
+            self._diagnostics.update_tile_selector_status(snap)
+            self._worker.set_emit_debug_frame(
+                self._diagnostics.isVisible() and self._diagnostics.show_video_enabled
+            )
+        else:
+            self._tile_overlay.update_snapshot(None)
+            sample = self._apply_target_resolution_and_dwell(sample)
+
+            if self._simulate_target and sample.face_detected:
+                sample = TrackingSample(
+                    timestamp=sample.timestamp,
+                    face_detected=sample.face_detected,
+                    confidence=sample.confidence,
+                    eye_blink_left=sample.eye_blink_left,
+                    eye_blink_right=sample.eye_blink_right,
+                    gaze_x=sample.gaze_x,
+                    gaze_y=sample.gaze_y,
+                    gaze_valid=sample.gaze_valid,
+                    gaze_calibrated=sample.gaze_calibrated,
+                    has_appearance_gaze=sample.has_appearance_gaze,
+                    feature_vector=sample.feature_vector,
+                    head_yaw_deg=sample.head_yaw_deg,
+                    head_pitch_deg=sample.head_pitch_deg,
+                    head_roll_deg=sample.head_roll_deg,
+                    active_window_title=sample.active_window_title,
+                    has_eligible_target=True,
+                    target_id="sim:demo-target",
+                    target_label="Simulated Desktop Target",
+                )
+
+            self._worker.set_emit_debug_frame(
+                self._diagnostics.isVisible() and self._diagnostics.show_video_enabled
             )
 
-        self._worker.set_emit_debug_frame(
-            self._diagnostics.isVisible() and self._diagnostics.show_video_enabled
-        )
-
-        intents = self._state_machine.process_sample(sample)
-        for intent in intents:
-            alert = self._policy.evaluate(self._state_machine.mode, intent)
-            if alert is not None:
-                self._overlay.show_alert(alert)
-                self._diagnostics.append_alert(alert)
-                self._logger.log_alert(alert, self._state_machine.mode)
+            intents = self._state_machine.process_sample(sample)
+            for intent in intents:
+                alert = self._policy.evaluate(self._state_machine.mode, intent)
+                if alert is not None:
+                    self._overlay.show_alert(alert)
+                    self._diagnostics.append_alert(alert)
+                    self._logger.log_alert(alert, self._state_machine.mode)
 
         self._pill.update_status(self._state_machine.mode, self._camera_active, sample.face_detected)
         self._diagnostics.update_intent_summary(
@@ -901,6 +1137,7 @@ class EyeControlAppController:
         self._dwell_tracker.reset()
         self._gaze_cursor.hide()
         self._target_highlight.hide()
+        self._tile_overlay.update_snapshot(None)
         self._state_machine.set_error(message)
         self._logger.log_status("error", AppMode.ERROR, message)
         self._pill.update_status(AppMode.ERROR, False, False)
@@ -929,6 +1166,7 @@ class EyeControlAppController:
         self._overlay.close()
         self._gaze_cursor.close()
         self._target_highlight.close()
+        self._tile_overlay.close()
         self._calibration_window.close()
         self._pill.close()
         self._tray.hide()

@@ -42,6 +42,8 @@ class EyeControlTray(QSystemTrayIcon):
         on_recenter_calibration: Optional[Callable[[], None]] = None,
         on_reset_recenter_offset: Optional[Callable[[], None]] = None,
         on_delete_calibration: Optional[Callable[[], None]] = None,
+        on_toggle_tile_selector: Optional[Callable[[], None]] = None,
+        on_toggle_tile_trial: Optional[Callable[[], None]] = None,
     ) -> None:
         super().__init__(_create_tray_icon(), parent)
         self.setToolTip("EyeControl (PREVIEW ONLY)")
@@ -77,6 +79,18 @@ class EyeControlTray(QSystemTrayIcon):
             del_cal_action = QAction("Delete Calibration", menu)
             del_cal_action.triggered.connect(on_delete_calibration)
             menu.addAction(del_cal_action)
+
+        self._tile_action: Optional[QAction] = None
+        if on_toggle_tile_selector is not None:
+            tile_action = QAction("Tile Selector (3x2)", menu, checkable=True)
+            tile_action.triggered.connect(on_toggle_tile_selector)
+            menu.addAction(tile_action)
+            self._tile_action = tile_action
+
+        if on_toggle_tile_trial is not None:
+            trial_action = QAction("Start / Stop Tile Trial", menu)
+            trial_action.triggered.connect(on_toggle_tile_trial)
+            menu.addAction(trial_action)
 
         self._pause_action = QAction("Pause Tracking", menu)
         self._pause_action.triggered.connect(on_toggle_pause)
@@ -119,6 +133,10 @@ class EyeControlTray(QSystemTrayIcon):
     def set_recenter_enabled(self, enabled: bool) -> None:
         if self._recenter_action is not None:
             self._recenter_action.setEnabled(bool(enabled))
+
+    def set_tile_selector_checked(self, checked: bool) -> None:
+        if self._tile_action is not None:
+            self._tile_action.setChecked(bool(checked))
 
     def update_state(self, mode: AppMode, scroll_mode: ScrollMode) -> None:
         """Update tray tooltip, icon color, pause label, and scroll mode checkmarks."""

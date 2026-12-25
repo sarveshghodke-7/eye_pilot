@@ -36,6 +36,7 @@ from eyecontrol.core.events import (
     TrackingSample,
 )
 from eyecontrol.targets.dwell import DwellState
+from eyecontrol.targets.tile_selector import TileSelectorSnapshot
 
 
 class DiagnosticsWindow(QMainWindow):
@@ -55,6 +56,7 @@ class DiagnosticsWindow(QMainWindow):
         initial_target_highlight: bool = True,
         initial_mirror_horizontal: bool = True,
         initial_allow_recenter: bool = True,
+        initial_tile_selector: bool = False,
         on_start_calibration: Optional[Callable[[], None]] = None,
         on_recenter_calibration: Optional[Callable[[], None]] = None,
         on_reset_recenter_offset: Optional[Callable[[], None]] = None,
@@ -64,8 +66,12 @@ class DiagnosticsWindow(QMainWindow):
         on_target_highlight_changed: Optional[Callable[[bool], None]] = None,
         on_mirror_horizontal_changed: Optional[Callable[[bool], None]] = None,
         on_allow_recenter_changed: Optional[Callable[[bool], None]] = None,
+        on_tile_selector_changed: Optional[Callable[[bool], None]] = None,
+        on_toggle_tile_trial: Optional[Callable[[], None]] = None,
+        on_cancel_tile_selector: Optional[Callable[[], None]] = None,
         on_run_uia_probe: Optional[Callable[[], None]] = None,
         recenter_shortcut: str = "Ctrl+Alt+C",
+        tile_selector_shortcut: str = "Ctrl+Alt+T",
     ) -> None:
         super().__init__()
         self._on_toggle_pause = on_toggle_pause
@@ -81,6 +87,9 @@ class DiagnosticsWindow(QMainWindow):
         self._on_target_highlight_changed = on_target_highlight_changed
         self._on_mirror_horizontal_changed = on_mirror_horizontal_changed
         self._on_allow_recenter_changed = on_allow_recenter_changed
+        self._on_tile_selector_changed = on_tile_selector_changed
+        self._on_toggle_tile_trial = on_toggle_tile_trial
+        self._on_cancel_tile_selector = on_cancel_tile_selector
         self._on_run_uia_probe = on_run_uia_probe
 
         self.setWindowTitle("EyeControl — Diagnostics (PREVIEW ONLY)")
@@ -190,6 +199,28 @@ class DiagnosticsWindow(QMainWindow):
         target_row.addWidget(self._allow_recenter_cb)
         left_col.addLayout(target_row)
 
+        tile_row = QHBoxLayout()
+        self._tile_selector_cb = QCheckBox(f"Tile Selector 3x2 ({tile_selector_shortcut})")
+        self._tile_selector_cb.setChecked(initial_tile_selector)
+        if self._on_tile_selector_changed is not None:
+            self._tile_selector_cb.toggled.connect(self._on_tile_selector_changed)
+        tile_row.addWidget(self._tile_selector_cb)
+
+        self._tile_trial_btn = QPushButton("Start Tile Trial Test")
+        if self._on_toggle_tile_trial is not None:
+            self._tile_trial_btn.clicked.connect(self._on_toggle_tile_trial)
+        else:
+            self._tile_trial_btn.setEnabled(False)
+        tile_row.addWidget(self._tile_trial_btn)
+
+        self._tile_cancel_btn = QPushButton("Tile Back / Cancel (Esc)")
+        if self._on_cancel_tile_selector is not None:
+            self._tile_cancel_btn.clicked.connect(self._on_cancel_tile_selector)
+        else:
+            self._tile_cancel_btn.setEnabled(False)
+        tile_row.addWidget(self._tile_cancel_btn)
+        left_col.addLayout(tile_row)
+
         btn_row = QHBoxLayout()
         self._pause_btn = QPushButton(f"Pause ({emergency_shortcut})")
         self._pause_btn.clicked.connect(self._on_toggle_pause)
@@ -217,6 +248,8 @@ class DiagnosticsWindow(QMainWindow):
         self._calibration_label.setWordWrap(True)
         self._target_label = QLabel("None")
         self._target_label.setWordWrap(True)
+        self._tile_status_label = QLabel("Tile Selector OFF")
+        self._tile_status_label.setWordWrap(True)
         self._intent_stats_label = QLabel("No intents yet")
         self._intent_stats_label.setWordWrap(True)
         self._head_label = QLabel("yaw=0.0°, pitch=0.0°, roll=0.0°")
@@ -240,6 +273,7 @@ class DiagnosticsWindow(QMainWindow):
         form.addRow("Gaze Estimate:", self._gaze_label)
         form.addRow("Calibration:", self._calibration_label)
         form.addRow("Hovered Target:", self._target_label)
+        form.addRow("Tile Selector:", self._tile_status_label)
         form.addRow("Intent Summary:", self._intent_stats_label)
         form.addRow("Head Pose:", self._head_label)
         form.addRow("Scroll Mode:", self._scroll_combo)
@@ -258,6 +292,12 @@ class DiagnosticsWindow(QMainWindow):
         if self._on_recenter_calibration is not None:
             recenter_sc = QShortcut(QKeySequence(recenter_shortcut), self)
             recenter_sc.activated.connect(self._on_recenter_calibration)
+        if self._on_tile_selector_changed is not None:
+            tile_sc = QShortcut(QKeySequence(tile_selector_shortcut), self)
+            tile_sc.activated.connect(lambda: self._tile_selector_cb.toggle())
+        if self._on_cancel_tile_selector is not None:
+            esc_sc = QShortcut(QKeySequence("Escape"), self)
+            esc_sc.activated.connect(self._on_cancel_tile_selector)
 
     @property
     def show_video_enabled(self) -> bool:
@@ -435,6 +475,36 @@ class DiagnosticsWindow(QMainWindow):
         self._allow_recenter_cb.setChecked(bool(enabled))
         self._allow_recenter_cb.blockSignals(False)
         self._recenter_btn.setEnabled(bool(enabled and self._on_recenter_calibration is not None))
+
+    def set_tile_selector_state(self, enabled: bool, trial_active: bool = False) -> None:
+        self._tile_selector_cb.blockSignals(True)
+        self._tile_selector_cb.setChecked(bool(enabled))
+        self._tile_selector_cb.blockSignals(False)
+        self._tile_trial_btn.setText("Stop Tile Trial Test" if trial_active else "Start Tile Trial Test")
+
+    def update_tile_selector_status(self, snapshot: Optional[TileSelectorSnapshot]) -> None:
+        if snapshot is None or not snapshot.active:
+            self._tile_status_label.setText("Tile Selector OFF")
+            self._tile_trial_btn.setText("Start Tile Trial Test")
+            return
+        self._tile_trial_btn.setText("Stop Tile Trial Test" if snapshot.trial_active else "Start Tile Trial Test")
+        if snapshot.stage.value == "TILE_PICK" and snapshot.locked_region is not None:
+            base = (
+                f"{snapshot.locked_region.label} • Page {snapshot.page_index + 1}/{snapshot.page_count} "
+                f"({snapshot.total_targets_in_region} targets)"
+            )
+        else:
+            reg_lbl = (
+                snapshot.regions[snapshot.highlighted_region_index].label
+                if snapshot.highlighted_region_index is not None
+                else "none"
+            )
+            base = f"Region pick ({reg_lbl})"
+        if snapshot.trial_active or snapshot.trial_stats_text != "No trials run":
+            base += f" | {snapshot.trial_stats_text}"
+        if snapshot.last_confirmed_label:
+            base += f" | Last: {snapshot.last_confirmed_label}"
+        self._tile_status_label.setText(base)
 
     def closeEvent(self, event: QCloseEvent) -> None:
         # Closing the diagnostics window hides it to the tray instead of killing background preview.

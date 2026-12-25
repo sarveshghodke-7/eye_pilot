@@ -3,6 +3,7 @@
 import os
 
 import pytest
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 
 from pathlib import Path
@@ -341,6 +342,101 @@ def test_app_controller_applies_calibration_and_suppresses_low_conf_pointer(
     controller._overlay.close()
     controller._gaze_cursor.close()
     controller._target_highlight.close()
+    controller._tile_overlay.close()
+    controller._calibration_window.close()
+    controller._pill.close()
+    controller._diagnostics.close()
+
+
+def test_tile_selector_overlay_and_trial_logging_non_activating(
+    qapp: QApplication,
+    tmp_path: Path,
+) -> None:
+    import json
+
+    settings = EyeControlSettings(
+        calibration_path=str(tmp_path / "cal.json"),
+        event_log_path=str(tmp_path / "events.jsonl"),
+        min_tracking_confidence=0.6,
+    )
+    controller = EyeControlAppController(qapp, settings, show_video=False)
+
+    # Overlay flags must never steal focus or accept mouse input
+    flags = controller._tile_overlay.windowFlags()
+    assert flags & Qt.WindowType.WindowDoesNotAcceptFocus
+    assert flags & Qt.WindowType.WindowTransparentForInput
+
+    targets = [
+        TargetCandidate(
+            target_id=f"uia:99:Button:Action{i}:{120 + i * 80},120",
+            label=f"Action {i}",
+            control_type="Button",
+            bounds=TargetBounds(120 + i * 80, 120, 190 + i * 80, 160),
+            confidence=0.90,
+            source="uia",
+            is_actionable=True,
+        )
+        for i in range(7)
+    ]
+    intended = controller.start_tile_trial_with_targets(targets)
+    assert intended is not None
+    assert controller._tile_selector.active
+    assert controller._tile_overlay.isVisible()
+
+    # Hover region containing intended target, then complete a single blink -> region lock
+    screen = controller._screen_phys_geometry()
+    cx, cy = intended.bounds.center
+    nx = max(0.05, min(0.95, (cx / screen[4] - screen[0]) / screen[2]))
+    ny = max(0.05, min(0.95, (cy / screen[4] - screen[1]) / screen[3]))
+
+    def _frame(ts: float, gx: float, gy: float, blink: float) -> TrackingSample:
+        return TrackingSample(
+            timestamp=ts,
+            face_detected=True,
+            confidence=0.92,
+            eye_blink_left=blink,
+            eye_blink_right=blink,
+            gaze_x=gx,
+            gaze_y=gy,
+            gaze_valid=blink < 0.45,
+        )
+
+    controller._on_sample(_frame(1.00, nx, ny, 0.05), None)
+    controller._on_sample(_frame(1.10, nx, ny, 0.80), None)
+    controller._on_sample(_frame(1.22, nx, ny, 0.05), None)
+    # Wait out double-blink disambiguation window cleanly
+    controller._on_sample(_frame(1.90, nx, ny, 0.05), None)
+
+    locked = controller._tile_selector.locked_region
+    assert locked is not None
+    controller._on_region_targets_ready(locked.index, targets)
+    assert controller._tile_selector.snapshot().page_count == 2
+
+    # Confirm tile in slot 0 with a second single blink (past 0.80s blink cooldown)
+    controller._on_sample(_frame(3.00, 0.16, 0.25, 0.05), None)
+    controller._on_sample(_frame(3.10, 0.16, 0.25, 0.05), None)
+    controller._on_sample(_frame(3.20, 0.16, 0.25, 0.80), None)
+    controller._on_sample(_frame(3.32, 0.16, 0.25, 0.05), None)
+    controller._on_sample(_frame(4.00, 0.16, 0.25, 0.05), None)
+
+    lines = [
+        json.loads(line)
+        for line in (tmp_path / "events.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    trial_logs = [r for r in lines if r.get("type") == "tile_trial_result"]
+    assert len(trial_logs) == 1
+    assert trial_logs[0]["intended_target_id"] == intended.target_id
+    assert trial_logs[0]["cancelled"] is False
+    assert all(r.get("executed") is False for r in lines if r.get("type") == "alert")
+
+    controller.set_tile_selector_enabled(False)
+    assert not controller._tile_overlay.isVisible()
+
+    controller._overlay.close()
+    controller._gaze_cursor.close()
+    controller._target_highlight.close()
+    controller._tile_overlay.close()
     controller._calibration_window.close()
     controller._pill.close()
     controller._diagnostics.close()
