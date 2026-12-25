@@ -152,6 +152,15 @@ class _SpatialBackend:
                 return btn
         return None
 
+    def enum_in_region(
+        self,
+        region_bounds: TargetBounds,
+        max_scan: int = 260,
+        own_pid: int = 0,
+    ) -> list[RawTargetMatch]:
+        del max_scan, own_pid
+        return [b for b in self._buttons if b.bounds.intersects(region_bounds)]
+
 
 def test_resolver_magnetic_snap_finds_nearby_actionable_button() -> None:
     btn_near = RawTargetMatch(
@@ -189,3 +198,69 @@ def test_resolver_magnetic_snap_finds_nearby_actionable_button() -> None:
     # Far away from both buttons -> does not snap across > radius
     miss = resolver.resolve_at_point(650, 500, 1920, 1080)
     assert miss is None
+
+
+def test_resolver_enumerates_region_without_dropping_or_including_self() -> None:
+    region = TargetBounds(0, 0, 640, 540)
+    matches = [
+        RawTargetMatch(
+            target_id=f"uia:10:Button:B{i}:{20 + i * 30},{20 + (i % 3) * 60}",
+            label=f"Btn {i}",
+            control_type="Button",
+            bounds=TargetBounds(20 + i * 40, 20 + (i % 3) * 60, 80 + i * 40, 55 + (i % 3) * 60),
+            source="uia",
+            base_confidence=0.90,
+            process_id=99999,
+        )
+        for i in range(9)
+    ]
+    # Add self-window control, oversized container, and unlabeled control inside same region
+    matches.extend(
+        [
+            RawTargetMatch(
+                target_id="uia:1:Button:Self",
+                label="Self",
+                control_type="Button",
+                bounds=TargetBounds(10, 10, 90, 40),
+                source="uia",
+                base_confidence=0.95,
+                process_id=1,
+            ),
+            RawTargetMatch(
+                target_id="uia:10:Pane:Big",
+                label="Big",
+                control_type="Pane",
+                bounds=TargetBounds(0, 0, 1920, 1080),
+                source="uia",
+                base_confidence=0.90,
+                process_id=99999,
+            ),
+            RawTargetMatch(
+                target_id="uia:10:Button:Anon",
+                label="",
+                control_type="Button",
+                bounds=TargetBounds(200, 200, 260, 240),
+                source="uia",
+                base_confidence=0.90,
+                process_id=99999,
+            ),
+            RawTargetMatch(
+                target_id="uia:10:Button:Outside",
+                label="Outside",
+                control_type="Button",
+                bounds=TargetBounds(1200, 700, 1300, 740),
+                source="uia",
+                base_confidence=0.90,
+                process_id=99999,
+            ),
+        ]
+    )
+    resolver = TargetResolver(
+        config=TargetConfig(min_target_confidence=0.60),
+        uia_backend=_SpatialBackend(matches),
+        geometry_backend=_StubBackend(None),
+        own_pid=1,
+    )
+    cands = resolver.enumerate_region(region, screen_width_px=1920, screen_height_px=1080)
+    assert len(cands) == 9
+    assert all(c.label.startswith("Btn ") for c in cands)

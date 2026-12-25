@@ -171,8 +171,20 @@ class TargetBounds:
     def area(self) -> int:
         return self.width * self.height
 
+    @property
+    def center(self) -> tuple[int, int]:
+        return ((self.left + self.right) // 2, (self.top + self.bottom) // 2)
+
     def contains(self, x: int, y: int) -> bool:
         return self.left <= x <= self.right and self.top <= y <= self.bottom
+
+    def intersects(self, other: "TargetBounds") -> bool:
+        return (
+            self.right > other.left
+            and other.right > self.left
+            and self.bottom > other.top
+            and other.bottom > self.top
+        )
 
     def distance_to_point(self, x: int, y: int) -> float:
         """Euclidean distance in pixels from (x, y) to the closest point in bounds."""

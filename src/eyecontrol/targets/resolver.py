@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import ctypes
 import os
+import time
+from collections import deque
 from dataclasses import dataclass
 from typing import Optional, Protocol
 
@@ -108,16 +110,10 @@ class WindowsUIABackend:
                 pass
             self._com_initialized = True
 
-    def hit_test(self, phys_x: int, phys_y: int) -> Optional[RawTargetMatch]:
-        self._ensure_com()
+    @staticmethod
+    def _element_to_raw_match(info: object) -> Optional[RawTargetMatch]:
         try:
-            from pywinauto.uia_element_info import UIAElementInfo
-
-            info = UIAElementInfo.from_point(int(phys_x), int(phys_y))
-            if info is None:
-                return None
-
-            rect = info.rectangle
+            rect = info.rectangle  # type: ignore[attr-defined]
             bounds = TargetBounds(
                 left=int(rect.left),
                 top=int(rect.top),
@@ -153,6 +149,21 @@ class WindowsUIABackend:
                 class_name=cls_name,
                 enabled=enabled,
             )
+        except Exception:
+            return None
+
+    def hit_test(self, phys_x: int, phys_y: int) -> Optional[RawTargetMatch]:
+        self._ensure_com()
+        try:
+            from pywinauto.uia_element_info import UIAElementInfo
+
+            info = UIAElementInfo.from_point(int(phys_x), int(phys_y))
+            if info is None:
+                return None
+            match = self._element_to_raw_match(info)
+            if match is not None:
+                return match
+            raise RuntimeError("Failed reading UIAElementInfo attributes")
         except Exception as exc:
             return RawTargetMatch(
                 target_id=f"uia:error:{phys_x},{phys_y}",
@@ -164,6 +175,129 @@ class WindowsUIABackend:
                 enabled=False,
                 unsupported_reason=f"UIA hit-test unavailable ({type(exc).__name__})",
             )
+
+    @staticmethod
+    def _is_window_cloaked(hwnd: int) -> bool:
+        try:
+            dwmapi = ctypes.windll.dwmapi  # type: ignore[attr-defined]
+            cloaked = ctypes.c_int(0)
+            res = dwmapi.DwmGetWindowAttribute(
+                ctypes.c_void_p(hwnd),
+                14,  # DWMWA_CLOAKED
+                ctypes.byref(cloaked),
+                ctypes.sizeof(cloaked),
+            )
+            return res == 0 and cloaked.value != 0
+        except Exception:
+            return False
+
+    def enum_in_region(
+        self,
+        region_bounds: TargetBounds,
+        max_scan: int = 260,
+        own_pid: int = 0,
+        time_budget_s: float = 0.65,
+    ) -> list[RawTargetMatch]:
+        """Enumerate UIA elements whose bounds intersect `region_bounds` via pruned BFS."""
+        self._ensure_com()
+        try:
+            from ctypes.wintypes import BOOL, DWORD, LPARAM, RECT
+            from pywinauto.uia_element_info import UIAElementInfo
+        except Exception:
+            return []
+
+        user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+        candidate_hwnds: list[tuple[int, TargetBounds]] = []
+        enum_proc_type = ctypes.WINFUNCTYPE(BOOL, ctypes.c_void_p, LPARAM)
+
+        def _on_window(hwnd_val: int, _lparam: int) -> bool:
+            if not hwnd_val or not user32.IsWindowVisible(hwnd_val) or user32.IsIconic(hwnd_val):
+                return True
+            pid = DWORD(0)
+            user32.GetWindowThreadProcessId(hwnd_val, ctypes.byref(pid))
+            if own_pid and int(pid.value) == int(own_pid):
+                return True
+            rect = RECT()
+            if not user32.GetWindowRect(hwnd_val, ctypes.byref(rect)):
+                return True
+            wb = TargetBounds(int(rect.left), int(rect.top), int(rect.right), int(rect.bottom))
+            if wb.width < 12 or wb.height < 12 or not wb.intersects(region_bounds):
+                return True
+            if self._is_window_cloaked(int(hwnd_val)):
+                return True
+            candidate_hwnds.append((int(hwnd_val), wb))
+            return True
+
+        cb = enum_proc_type(_on_window)
+        user32.EnumWindows(cb, 0)
+
+        # Keep visible top-Z windows not completely hidden by a single higher-Z window over this region.
+        visible_roots: list[int] = []
+        occluding_rects: list[TargetBounds] = []
+        for hwnd, wb in candidate_hwnds:
+            ix = TargetBounds(
+                max(wb.left, region_bounds.left),
+                max(wb.top, region_bounds.top),
+                min(wb.right, region_bounds.right),
+                min(wb.bottom, region_bounds.bottom),
+            )
+            occluded = any(
+                occ.left <= ix.left
+                and occ.top <= ix.top
+                and occ.right >= ix.right
+                and occ.bottom >= ix.bottom
+                for occ in occluding_rects
+            )
+            if occluded:
+                continue
+            visible_roots.append(hwnd)
+            occluding_rects.append(wb)
+            if len(visible_roots) >= 5:
+                break
+
+        matches: list[RawTargetMatch] = []
+        seen_keys: set[tuple[str, str, int, int, int, int]] = set()
+        deadline = time.monotonic() + max(0.15, float(time_budget_s))
+        visited = 0
+
+        for hwnd in visible_roots:
+            if visited >= max_scan or time.monotonic() >= deadline:
+                break
+            try:
+                root = UIAElementInfo(hwnd)
+            except Exception:
+                continue
+            queue: deque[object] = deque([root])
+            while queue and visited < max_scan and time.monotonic() < deadline:
+                el = queue.popleft()
+                visited += 1
+                raw = self._element_to_raw_match(el)
+                if raw is not None:
+                    # Skip subtrees completely outside the region when bounds are non-empty.
+                    if raw.bounds.area > 0 and not raw.bounds.intersects(region_bounds):
+                        continue
+                    if (
+                        raw.control_type in _ACTIONABLE_UIA_TYPES
+                        and raw.bounds.area > 0
+                        and raw.bounds.intersects(region_bounds)
+                    ):
+                        key = (
+                            raw.control_type,
+                            raw.label,
+                            raw.bounds.left,
+                            raw.bounds.top,
+                            raw.bounds.right,
+                            raw.bounds.bottom,
+                        )
+                        if key not in seen_keys:
+                            seen_keys.add(key)
+                            matches.append(raw)
+                try:
+                    for child in el.children():  # type: ignore[attr-defined]
+                        queue.append(child)
+                except Exception:
+                    continue
+        return matches
 
 
 class WindowGeometryBackend:
@@ -482,4 +616,29 @@ class TargetResolver:
                     best_candidate = ocr_cand
 
         return best_candidate
+
+    def enumerate_region(
+        self,
+        region_bounds: TargetBounds,
+        screen_width_px: int = 1920,
+        screen_height_px: int = 1080,
+        max_scan: int = 260,
+    ) -> list[TargetCandidate]:
+        """Enumerate all actionable UIA controls inside `region_bounds`, sorted top-to-bottom."""
+        if not self._cfg.enabled:
+            return []
+        enum_fn = getattr(self._uia, "enum_in_region", None)
+        if enum_fn is None:
+            return []
+        raw_matches = enum_fn(region_bounds, max_scan=max_scan, own_pid=self._own_pid)
+        results: list[TargetCandidate] = []
+        seen_ids: set[str] = set()
+        for raw in raw_matches:
+            cand = self.evaluate_match(raw, screen_width_px, screen_height_px)
+            if not cand.is_actionable or cand.target_id in seen_ids:
+                continue
+            seen_ids.add(cand.target_id)
+            results.append(cand)
+        results.sort(key=lambda c: (c.bounds.top // 24, c.bounds.left, c.label.lower(), c.target_id))
+        return results
 
