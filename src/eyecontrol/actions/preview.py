@@ -16,6 +16,10 @@ _ACTION_LABELS: dict[str, tuple[str, bool]] = {
     "SWITCH_PREVIOUS_CANDIDATE": ("Switch Previous", False),
     "SWITCH_NEXT_CANDIDATE": ("Switch Next", False),
     "CONFIRM_CANDIDATE": ("Confirm Navigation", False),
+    "TILE_REGION_SELECTED": ("Tile Region Locked", False),
+    "TILE_PAGE_CHANGED": ("Tile Page Turned", False),
+    "TILE_CONFIRMED": ("Tile Selected (Preview)", False),
+    "TILE_CANCELLED": ("Tile Cancelled", False),
 }
 
 

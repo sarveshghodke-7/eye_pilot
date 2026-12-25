@@ -140,6 +140,19 @@ class TargetConfig(BaseModel):
     enable_ocr_fallback: bool = Field(default=False)
 
 
+class TileSelectorConfig(BaseModel):
+    """Configuration for Phase 2 two-step 3x2 region -> large tile selector (PREVIEW only)."""
+
+    enabled: bool = Field(default=False)
+    region_cols: int = Field(default=3, ge=2, le=4)
+    region_rows: int = Field(default=2, ge=2, le=3)
+    max_tiles_per_page: int = Field(default=6, ge=4, le=6)
+    region_hysteresis_norm: float = Field(default=0.03, ge=0.0, le=0.10)
+    tile_hysteresis_norm: float = Field(default=0.025, ge=0.0, le=0.10)
+    hover_latch_s: float = Field(default=1.35, ge=0.2, le=4.0)
+    max_region_scan_nodes: int = Field(default=260, ge=50, le=1000)
+
+
 class UIConfig(BaseModel):
     """Overlay and diagnostics UI configuration."""
 
@@ -148,6 +161,7 @@ class UIConfig(BaseModel):
     alert_rate_limit_s: float = Field(default=0.35, ge=0.0, le=5.0)
     emergency_pause_shortcut: str = Field(default="Ctrl+Alt+P")
     recenter_shortcut: str = Field(default="Ctrl+Alt+C")
+    tile_selector_shortcut: str = Field(default="Ctrl+Alt+T")
     show_gaze_cursor_overlay: bool = Field(default=True)
     show_target_highlight_overlay: bool = Field(default=True)
     gaze_cursor_radius_px: int = Field(default=14, ge=6, le=40)
@@ -163,6 +177,7 @@ class EyeControlSettings(BaseModel):
     appearance_gaze: AppearanceGazeConfig = Field(default_factory=AppearanceGazeConfig)
     filtering: FilterConfig = Field(default_factory=FilterConfig)
     targets: TargetConfig = Field(default_factory=TargetConfig)
+    tile_selector: TileSelectorConfig = Field(default_factory=TileSelectorConfig)
     policy: ActionPolicyConfig = Field(default_factory=ActionPolicyConfig)
     ui: UIConfig = Field(default_factory=UIConfig)
     scroll_mode: ScrollMode = Field(default=ScrollMode.ZONE)
