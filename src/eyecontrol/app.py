@@ -19,6 +19,7 @@ from eyecontrol.camera.source import CameraError, CameraSource
 from eyecontrol.config.settings import EyeControlSettings, load_settings
 from eyecontrol.core.events import (
     AppMode,
+    BlinkEvent,
     CalibrationReport,
     HeldOutEvaluationResult,
     IntentEvent,
@@ -27,6 +28,7 @@ from eyecontrol.core.events import (
     TargetCandidate,
     TrackingSample,
 )
+from eyecontrol.core.reading_session import ReadingSessionMonitor
 from eyecontrol.core.state_machine import InteractionStateMachine
 from eyecontrol.diagnostics_cli import print_diagnostics
 from eyecontrol.gaze.calibration import (
@@ -387,7 +389,12 @@ class EyeControlAppController:
         self._coord_filter = CoordinateFilter(settings.filtering)
         self._dwell_tracker = TargetDwellTracker(settings.targets)
         self._latest_candidate: Optional[TargetCandidate] = None
-        self._tile_selector = TileSelectorController(settings.tile_selector)
+        self._tile_selector = TileSelectorController(
+            settings.tile_selector,
+            confirm_gesture_mode=settings.blink.confirm_gesture_mode,
+        )
+        self._reading_monitor = ReadingSessionMonitor()
+        self._paused_by_eye_closure = False
         if settings.tile_selector.enabled:
             self._tile_selector.activate()
 
@@ -430,9 +437,15 @@ class EyeControlAppController:
             on_tile_selector_changed=self.set_tile_selector_enabled,
             on_toggle_tile_trial=self.toggle_tile_trial,
             on_cancel_tile_selector=self.cancel_tile_selector,
+            on_toggle_reading_session=self.toggle_reading_session,
             on_run_uia_probe=self.run_uia_probe,
             recenter_shortcut=settings.ui.recenter_shortcut,
             tile_selector_shortcut=settings.ui.tile_selector_shortcut,
+            gesture_rule_text=(
+                f"Confirm: {settings.blink.confirm_gesture_mode} "
+                f"({settings.blink.long_blink_min_s:.2f}-{settings.blink.long_blink_max_s:.2f}s) | "
+                f"Pause/Resume: >= {settings.blink.pause_closure_min_s:.2f}s closure"
+            ),
         )
         self._tray = EyeControlTray(
             parent=self._diagnostics,
@@ -672,6 +685,77 @@ class EyeControlAppController:
             self._diagnostics.append_alert(alert)
             self._logger.log_alert(alert, self._state_machine.mode)
 
+    def toggle_reading_session(self, duration_s: Optional[float] = None) -> None:
+        now = time.monotonic()
+        if self._reading_monitor.active:
+            summary = self._reading_monitor.stop(now, completed=False)
+            if summary is not None:
+                self._logger.log_reading_session_summary(self._state_machine.mode, summary.to_log_dict())
+            self._diagnostics.update_reading_status(self._reading_monitor.status_text(now), active=False)
+            return
+
+        target_dur = float(duration_s if duration_s is not None else self._settings.reading.default_duration_s)
+        session_id = self._reading_monitor.start(target_dur, started_at=now)
+        self._logger.log_status(
+            "reading_session_started",
+            self._state_machine.mode,
+            f"session_id={session_id} duration_s={target_dur:.1f}",
+        )
+        self._diagnostics.update_reading_status(self._reading_monitor.status_text(now), active=True)
+
+    def _toggle_pause_by_eye_closure(self, pause_ev: BlinkEvent) -> None:
+        if self._state_machine.mode == AppMode.PREVIEW:
+            self._state_machine.pause()
+            self._paused_by_eye_closure = True
+            self._coord_filter.reset()
+            self._dwell_tracker.reset()
+            self._gaze_cursor.hide()
+            self._target_highlight.hide()
+            self._tile_overlay.update_snapshot(None)
+            self._logger.log_status("paused_by_eye_closure", AppMode.PAUSED, pause_ev.reason)
+            alert = self._policy.evaluate(
+                AppMode.PREVIEW,
+                IntentEvent(
+                    name="PAUSE_TOGGLED",
+                    confidence=pause_ev.confidence,
+                    timestamp=pause_ev.timestamp,
+                    source="pause_closure",
+                    reason="Paused via eye closure (hold closed again to resume)",
+                ),
+            )
+            if alert is not None:
+                self._overlay.show_alert(alert, bypass_rate_limit=True)
+                self._diagnostics.append_alert(alert)
+        elif self._state_machine.mode == AppMode.PAUSED:
+            self._state_machine.resume()
+            self._paused_by_eye_closure = False
+            self._worker.set_paused(False)
+            self._appearance_worker.set_paused(False)
+            self._logger.log_status("resumed_by_eye_closure", AppMode.PREVIEW, pause_ev.reason)
+            alert = self._policy.evaluate(
+                AppMode.PREVIEW,
+                IntentEvent(
+                    name="PAUSE_TOGGLED",
+                    confidence=pause_ev.confidence,
+                    timestamp=pause_ev.timestamp,
+                    source="pause_closure",
+                    reason="Resumed PREVIEW via sustained eye closure",
+                ),
+            )
+            if alert is not None:
+                self._overlay.show_alert(alert, bypass_rate_limit=True)
+                self._diagnostics.append_alert(alert)
+
+        self._tray.update_state(self._state_machine.mode, self._state_machine.scroll_mode)
+        self._pill.update_status(self._state_machine.mode, self._camera_active, True)
+        self._diagnostics.update_state(
+            self._state_machine.mode,
+            self._state_machine.scroll_mode,
+            None,
+            self._state_machine._recognizer.current_zone,
+            self._state_machine.last_error,
+        )
+
     def run_uia_probe(self) -> None:
         report = run_target_capability_probe()
         self._logger.log_status(
@@ -845,11 +929,13 @@ class EyeControlAppController:
     def toggle_pause(self) -> None:
         if self._state_machine.mode == AppMode.PAUSED:
             self._state_machine.resume()
+            self._paused_by_eye_closure = False
             self._worker.set_paused(False)
             self._appearance_worker.set_paused(False)
             self._logger.log_status("resumed", self._state_machine.mode, "User resumed preview")
         elif self._state_machine.mode != AppMode.ERROR:
             self._state_machine.pause()
+            self._paused_by_eye_closure = False
             self._worker.set_paused(True)
             self._appearance_worker.set_paused(True)
             self._coord_filter.reset()
@@ -890,7 +976,38 @@ class EyeControlAppController:
             )
             return
 
+        pause_ev: Optional[BlinkEvent] = None
+        if self._state_machine.mode in (AppMode.PREVIEW, AppMode.PAUSED):
+            pause_ev = self._state_machine.poll_pause_closure(sample)
+            if pause_ev is not None:
+                self._toggle_pause_by_eye_closure(pause_ev)
+
+        if self._state_machine.mode == AppMode.PAUSED:
+            if self._reading_monitor.active and pause_ev is not None:
+                false_recs, summary = self._reading_monitor.update(
+                    sample.timestamp, blink_event=pause_ev, pause_toggled=True
+                )
+                for rec in false_recs:
+                    self._logger.log_reading_false_activation(AppMode.PAUSED, rec)
+                if summary is not None:
+                    self._logger.log_reading_session_summary(AppMode.PAUSED, summary.to_log_dict())
+                self._diagnostics.update_reading_status(
+                    self._reading_monitor.status_text(sample.timestamp),
+                    active=self._reading_monitor.active,
+                )
+            self._pill.update_status(AppMode.PAUSED, self._camera_active, sample.face_detected)
+            self._diagnostics.update_state(
+                AppMode.PAUSED,
+                self._state_machine.scroll_mode,
+                sample,
+                self._state_machine._recognizer.current_zone,
+                self._state_machine.last_error,
+            )
+            return
+
         sample = self._apply_gaze_estimation_and_filter(sample)
+        frame_blink: Optional[BlinkEvent] = None
+        frame_intents: list[IntentEvent] = []
 
         if self._tile_selector.active:
             self._target_highlight.hide()
@@ -907,11 +1024,11 @@ class EyeControlAppController:
                 tracking_ok=tracking_ok,
                 blink_active=not sample.gaze_valid,
             )
-            blink_event = self._state_machine.poll_blink_for_preview(sample)
-            if blink_event is not None:
+            frame_blink = self._state_machine.poll_blink_for_preview(sample)
+            if frame_blink is not None:
                 intent, locked_region, outcome = self._tile_selector.handle_blink(
-                    blink_event.pattern,
-                    blink_event.timestamp,
+                    frame_blink.pattern,
+                    frame_blink.timestamp,
                 )
                 if locked_region is not None:
                     left, top, width, height, dpr = self._screen_phys_geometry()
@@ -925,6 +1042,7 @@ class EyeControlAppController:
                 if outcome is not None:
                     self._logger.log_tile_trial(self._state_machine.mode, outcome.to_log_dict())
                 if intent is not None:
+                    frame_intents.append(intent)
                     self._emit_preview_intent(intent)
             snap = self._tile_selector.snapshot()
             self._tile_overlay.update_snapshot(snap if self._state_machine.mode == AppMode.PREVIEW else None)
@@ -963,12 +1081,30 @@ class EyeControlAppController:
             )
 
             intents = self._state_machine.process_sample(sample)
+            frame_blink = getattr(self._state_machine, "_last_blink_event", None)
+            frame_intents.extend(intents)
             for intent in intents:
                 alert = self._policy.evaluate(self._state_machine.mode, intent)
                 if alert is not None:
                     self._overlay.show_alert(alert)
                     self._diagnostics.append_alert(alert)
                     self._logger.log_alert(alert, self._state_machine.mode)
+
+        if self._reading_monitor.active:
+            false_recs, summary = self._reading_monitor.update(
+                sample.timestamp,
+                blink_event=frame_blink,
+                intents=frame_intents,
+                pause_toggled=(pause_ev is not None),
+            )
+            for rec in false_recs:
+                self._logger.log_reading_false_activation(self._state_machine.mode, rec)
+            if summary is not None:
+                self._logger.log_reading_session_summary(self._state_machine.mode, summary.to_log_dict())
+            self._diagnostics.update_reading_status(
+                self._reading_monitor.status_text(sample.timestamp),
+                active=self._reading_monitor.active,
+            )
 
         self._pill.update_status(self._state_machine.mode, self._camera_active, sample.face_detected)
         self._diagnostics.update_intent_summary(

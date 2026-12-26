@@ -69,9 +69,11 @@ class DiagnosticsWindow(QMainWindow):
         on_tile_selector_changed: Optional[Callable[[bool], None]] = None,
         on_toggle_tile_trial: Optional[Callable[[], None]] = None,
         on_cancel_tile_selector: Optional[Callable[[], None]] = None,
+        on_toggle_reading_session: Optional[Callable[[float], None]] = None,
         on_run_uia_probe: Optional[Callable[[], None]] = None,
         recenter_shortcut: str = "Ctrl+Alt+C",
         tile_selector_shortcut: str = "Ctrl+Alt+T",
+        gesture_rule_text: str = "Confirm: Long blink 0.40-0.80s | Pause/Resume: Hold closed >= 1.50s",
     ) -> None:
         super().__init__()
         self._on_toggle_pause = on_toggle_pause
@@ -90,6 +92,7 @@ class DiagnosticsWindow(QMainWindow):
         self._on_tile_selector_changed = on_tile_selector_changed
         self._on_toggle_tile_trial = on_toggle_tile_trial
         self._on_cancel_tile_selector = on_cancel_tile_selector
+        self._on_toggle_reading_session = on_toggle_reading_session
         self._on_run_uia_probe = on_run_uia_probe
 
         self.setWindowTitle("EyeControl — Diagnostics (PREVIEW ONLY)")
@@ -219,6 +222,19 @@ class DiagnosticsWindow(QMainWindow):
         else:
             self._tile_cancel_btn.setEnabled(False)
         tile_row.addWidget(self._tile_cancel_btn)
+
+        self._reading_duration_combo = QComboBox()
+        self._reading_duration_combo.addItem("Reading 30m", 1800.0)
+        self._reading_duration_combo.addItem("Reading 5m", 300.0)
+        self._reading_duration_combo.addItem("Reading 1m", 60.0)
+        tile_row.addWidget(self._reading_duration_combo)
+
+        self._reading_btn = QPushButton("Start Reading Test")
+        if self._on_toggle_reading_session is not None:
+            self._reading_btn.clicked.connect(self._handle_reading_btn)
+        else:
+            self._reading_btn.setEnabled(False)
+        tile_row.addWidget(self._reading_btn)
         left_col.addLayout(tile_row)
 
         btn_row = QHBoxLayout()
@@ -250,6 +266,10 @@ class DiagnosticsWindow(QMainWindow):
         self._target_label.setWordWrap(True)
         self._tile_status_label = QLabel("Tile Selector OFF")
         self._tile_status_label.setWordWrap(True)
+        self._reading_status_label = QLabel("Idle")
+        self._reading_status_label.setWordWrap(True)
+        self._gesture_rule_label = QLabel(gesture_rule_text)
+        self._gesture_rule_label.setWordWrap(True)
         self._intent_stats_label = QLabel("No intents yet")
         self._intent_stats_label.setWordWrap(True)
         self._head_label = QLabel("yaw=0.0°, pitch=0.0°, roll=0.0°")
@@ -274,6 +294,8 @@ class DiagnosticsWindow(QMainWindow):
         form.addRow("Calibration:", self._calibration_label)
         form.addRow("Hovered Target:", self._target_label)
         form.addRow("Tile Selector:", self._tile_status_label)
+        form.addRow("Reading Test:", self._reading_status_label)
+        form.addRow("Gesture Rule:", self._gesture_rule_label)
         form.addRow("Intent Summary:", self._intent_stats_label)
         form.addRow("Head Pose:", self._head_label)
         form.addRow("Scroll Mode:", self._scroll_combo)
@@ -505,6 +527,17 @@ class DiagnosticsWindow(QMainWindow):
         if snapshot.last_confirmed_label:
             base += f" | Last: {snapshot.last_confirmed_label}"
         self._tile_status_label.setText(base)
+
+    def _handle_reading_btn(self) -> None:
+        if self._on_toggle_reading_session is None:
+            return
+        dur = float(self._reading_duration_combo.currentData() or 1800.0)
+        self._on_toggle_reading_session(dur)
+
+    def update_reading_status(self, text: str, active: bool) -> None:
+        self._reading_status_label.setText(text)
+        self._reading_btn.setText("Stop Reading Test" if active else "Start Reading Test")
+        self._reading_duration_combo.setEnabled(not active)
 
     def closeEvent(self, event: QCloseEvent) -> None:
         # Closing the diagnostics window hides it to the tray instead of killing background preview.

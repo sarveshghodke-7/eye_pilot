@@ -402,22 +402,38 @@ def test_tile_selector_overlay_and_trial_logging_non_activating(
         )
 
     controller._on_sample(_frame(1.00, nx, ny, 0.05), None)
-    controller._on_sample(_frame(1.10, nx, ny, 0.80), None)
+    # Ordinary short 0.12s blink must do NOTHING in default Phase 3 long_blink mode
+    controller._on_sample(_frame(1.10, nx, ny, 0.85), None)
     controller._on_sample(_frame(1.22, nx, ny, 0.05), None)
-    # Wait out double-blink disambiguation window (0.72s) cleanly
-    controller._on_sample(_frame(2.05, nx, ny, 0.05), None)
+    controller._on_sample(_frame(2.10, nx, ny, 0.05), None)
+    assert controller._tile_selector.locked_region is None
+
+    # Deliberate 0.55s long blink (past 0.45s cooldown after ordinary blink expired at 2.10) locks region
+    controller._on_sample(_frame(2.65, nx, ny, 0.85), None)
+    controller._on_sample(_frame(3.20, nx, ny, 0.05), None)
 
     locked = controller._tile_selector.locked_region
     assert locked is not None
     controller._on_region_targets_ready(locked.index, targets)
     assert controller._tile_selector.snapshot().page_count == 2
 
-    # Confirm tile in slot 0 with a second single blink (past 0.80s blink cooldown)
-    controller._on_sample(_frame(3.00, 0.16, 0.25, 0.05), None)
-    controller._on_sample(_frame(3.10, 0.16, 0.25, 0.05), None)
-    controller._on_sample(_frame(3.20, 0.16, 0.25, 0.80), None)
-    controller._on_sample(_frame(3.32, 0.16, 0.25, 0.05), None)
-    controller._on_sample(_frame(4.15, 0.16, 0.25, 0.05), None)
+    # Confirm tile in slot 0 with a second deliberate 0.55s long blink (past 0.45s cooldown)
+    controller._on_sample(_frame(3.80, 0.16, 0.25, 0.05), None)
+    controller._on_sample(_frame(3.90, 0.16, 0.25, 0.05), None)
+    controller._on_sample(_frame(4.00, 0.16, 0.25, 0.85), None)
+    controller._on_sample(_frame(4.55, 0.16, 0.25, 0.05), None)
+
+    # Timed reading session + longer 1.50s pause/resume closure
+    controller.toggle_reading_session(duration_s=10.0)
+    assert controller._reading_monitor.active
+    controller._on_sample(_frame(5.20, 0.50, 0.50, 0.90), None)
+    controller._on_sample(_frame(6.80, 0.50, 0.50, 0.90), None)
+    assert controller._state_machine.mode == AppMode.PAUSED
+    controller._on_sample(_frame(7.00, 0.50, 0.50, 0.05), None)
+    controller._on_sample(_frame(7.70, 0.50, 0.50, 0.90), None)
+    controller._on_sample(_frame(9.30, 0.50, 0.50, 0.90), None)
+    assert controller._state_machine.mode == AppMode.PREVIEW
+    controller.toggle_reading_session()
 
     lines = [
         json.loads(line)
@@ -428,6 +444,8 @@ def test_tile_selector_overlay_and_trial_logging_non_activating(
     assert len(trial_logs) == 1
     assert trial_logs[0]["intended_target_id"] == intended.target_id
     assert trial_logs[0]["cancelled"] is False
+    assert any(r.get("type") == "reading_false_activation" for r in lines)
+    assert any(r.get("type") == "reading_session_summary" for r in lines)
     assert all(r.get("executed") is False for r in lines if r.get("type") == "alert")
 
     controller.set_tile_selector_enabled(False)
