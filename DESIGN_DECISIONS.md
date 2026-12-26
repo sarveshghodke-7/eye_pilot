@@ -78,6 +78,11 @@ Desktop targets that are known to be inconsistent or unsupported without further
 - **Non-focus-stealing overlay & easy cancel (`TileSelectorOverlay`):** Uses `WindowTransparentForInput`, `WindowDoesNotAcceptFocus`, and `WA_ShowWithoutActivating` so underlying apps never lose focus; `DOUBLE_BLINK`, `Esc`, or the `Back` tile cancels `TILE_PICK -> REGION_PICK`, and preview selection never dispatches OS clicks (`PreviewPolicy` sets `executed=False`).
 - **Prompted random-target test mode (`TileTrialManager`):** Picks a random enumerated actionable target, prompts its label and region on screen, and logs `tile_trial_result` JSONL records containing `intended_target_*`, `selected_target_*`, `correct`, `cancelled`, `elapsed_s`, `page_turns`, and `region_cancels`.
 
+## 11. Phase 3 Rebuild: Deliberate Gestures & False-Activation Logging
+- **Configurable long-blink confirmation (`0.40–0.80s`) vs. ordinary blinks (`BlinkDetector`, `GestureRecognizer`, `TileSelectorController`):** Natural blinks (`< 0.40s`) occur continuously while reading and caused false triggers in earlier phases. Setting `BlinkConfig.confirm_gesture_mode = "long_blink"` with `[long_blink_min_s=0.40, long_blink_max_s=0.80]` ignores ordinary single blinks across desktop target confirm, navigation confirm, and `3×2` tile selection, emitting `LONG_BLINK` immediately upon reopening while `FilterConfig.blink_hold_s = 1.60s` keeps the cursor frozen.
+- **Clearly separated pause/resume eye closure (`pause_closure_min_s = 1.50s`):** A `0.70s` silent deadband `(0.80s, 1.50s)` separates deliberate confirmation from `PAUSE_CLOSURE`. `InteractionStateMachine.poll_pause_closure()` maintains a dedicated detector latched per closure so holding eyes closed `>= 1.50s` pauses `PREVIEW -> PAUSED` immediately (blocking all intents while keeping camera pause-watch active) and a fresh `>= 1.50s` closure resumes `PAUSED -> PREVIEW` without firing confirm gestures on reopen.
+- **Timed normal-reading session (`ReadingSessionMonitor`):** Tracks configurable timed reading sessions (1 min / 5 min / 30 min = `1800s`), counting observed natural blinks alongside any accidental activations (`reading_false_activation`) and emitting a `reading_session_summary` JSONL record upon completion or stop.
+
 
 
 
