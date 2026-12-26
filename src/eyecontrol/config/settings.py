@@ -29,11 +29,11 @@ class BlinkConfig(BaseModel):
     """Thresholds and timing windows for blink onset/offset recognition."""
 
     close_threshold: float = Field(default=0.55, ge=0.1, le=0.99)
-    open_threshold: float = Field(default=0.30, ge=0.01, le=0.9)
-    min_blink_duration_s: float = Field(default=0.06, ge=0.01, le=1.0)
+    open_threshold: float = Field(default=0.38, ge=0.01, le=0.9)
+    min_blink_duration_s: float = Field(default=0.05, ge=0.01, le=1.0)
     max_blink_duration_s: float = Field(default=0.65, ge=0.1, le=2.0)
-    double_blink_window_s: float = Field(default=0.55, ge=0.15, le=1.5)
-    cooldown_s: float = Field(default=0.80, ge=0.1, le=5.0)
+    double_blink_window_s: float = Field(default=0.72, ge=0.15, le=1.5)
+    cooldown_s: float = Field(default=0.45, ge=0.1, le=5.0)
     post_blink_suppress_s: float = Field(default=0.25, ge=0.0, le=1.5)
     require_both_eyes: bool = Field(default=True)
 
@@ -123,6 +123,8 @@ class FilterConfig(BaseModel):
     fixation_smoothing_alpha: float = Field(default=0.22, ge=0.02, le=1.0)
     max_jump_norm: float = Field(default=0.45, ge=0.05, le=1.0)
     face_loss_hold_s: float = Field(default=0.25, ge=0.0, le=2.0)
+    blink_hold_s: float = Field(default=1.60, ge=0.2, le=5.0)
+    post_blink_settle_frames: int = Field(default=2, ge=0, le=6)
 
 
 class TargetConfig(BaseModel):
