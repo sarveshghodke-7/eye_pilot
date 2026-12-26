@@ -8,6 +8,7 @@ from eyecontrol.config.settings import EyeControlSettings
 from eyecontrol.core.events import (
     AppMode,
     BlinkEvent,
+    BlinkPattern,
     IntentEvent,
     ScrollMode,
     TrackingSample,
@@ -35,10 +36,12 @@ class InteractionStateMachine:
             self._mode = self._settings.policy.initial_mode
 
         self._blink_detector = BlinkDetector(self._settings.blink)
+        self._pause_detector = BlinkDetector(self._settings.blink)
         self._recognizer = GestureRecognizer(
             zone_config=self._settings.zones,
             scroll_mode=self._settings.scroll_mode,
             min_confidence=self._settings.min_tracking_confidence,
+            confirm_gesture_mode=self._settings.blink.confirm_gesture_mode,
         )
         self._last_error: Optional[str] = None
         self._intent_counts: dict[str, int] = {}
@@ -90,6 +93,7 @@ class InteractionStateMachine:
         self._last_error = message
         self._mode = AppMode.ERROR
         self._blink_detector.reset()
+        self._pause_detector.reset()
         self._recognizer.reset()
 
     def clear_error(self) -> None:
@@ -97,6 +101,7 @@ class InteractionStateMachine:
         self._last_error = None
         self._mode = AppMode.PREVIEW
         self._blink_detector.reset()
+        self._pause_detector.reset()
         self._recognizer.reset()
 
     def request_mode(self, target_mode: AppMode, explicit_user_confirm: bool = False) -> AppMode:
@@ -133,6 +138,7 @@ class InteractionStateMachine:
             eye_blink_right=sample.eye_blink_right,
             tracking_ok=tracking_ok,
         )
+        self._last_blink_event = blink_event
         suppress_motion = self._blink_detector.is_motion_suppressed(sample.timestamp)
         intents = self._recognizer.process(
             sample,
@@ -142,6 +148,24 @@ class InteractionStateMachine:
         for intent in intents:
             self._intent_counts[intent.name] = self._intent_counts.get(intent.name, 0) + 1
         return intents
+
+    def poll_pause_closure(self, sample: TrackingSample) -> Optional[BlinkEvent]:
+        """Watch only for deliberate long closure (pause_closure_min_s) to pause/resume safely."""
+        if self._mode not in (AppMode.PREVIEW, AppMode.PAUSED):
+            self._pause_detector.reset()
+            return None
+        tracking_ok = sample.face_detected and sample.confidence >= self._settings.min_tracking_confidence
+        ev = self._pause_detector.update(
+            timestamp=sample.timestamp,
+            eye_blink_left=sample.eye_blink_left,
+            eye_blink_right=sample.eye_blink_right,
+            tracking_ok=tracking_ok,
+        )
+        if ev is not None and ev.pattern == BlinkPattern.PAUSE_CLOSURE:
+            self._blink_detector.reset()
+            self._recognizer.reset()
+            return ev
+        return None
 
     def poll_blink_for_preview(self, sample: TrackingSample) -> Optional[BlinkEvent]:
         """Evaluate safety gates and BlinkDetector when tile selector owns preview intents."""

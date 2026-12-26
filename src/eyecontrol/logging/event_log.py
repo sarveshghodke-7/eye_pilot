@@ -67,6 +67,26 @@ class EventLogger:
         }
         self._write_record(record)
 
+    def log_reading_false_activation(self, mode: AppMode, payload: dict[str, Any]) -> None:
+        """Record an accidental activation during a timed normal-reading session."""
+        record: dict[str, Any] = {
+            "ts_utc": datetime.now(timezone.utc).isoformat(),
+            "type": "reading_false_activation",
+            "mode": mode.value,
+            **payload,
+        }
+        self._write_record(record)
+
+    def log_reading_session_summary(self, mode: AppMode, payload: dict[str, Any]) -> None:
+        """Record summary metrics at end of a timed normal-reading baseline session."""
+        record: dict[str, Any] = {
+            "ts_utc": datetime.now(timezone.utc).isoformat(),
+            "type": "reading_session_summary",
+            "mode": mode.value,
+            **payload,
+        }
+        self._write_record(record)
+
     def _write_record(self, record: dict[str, Any]) -> None:
         line = json.dumps(record, ensure_ascii=False)
         with self._path.open("a", encoding="utf-8") as fh:
