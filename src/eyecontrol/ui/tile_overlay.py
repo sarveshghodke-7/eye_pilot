@@ -90,10 +90,11 @@ class TileSelectorOverlay(QWidget):
             painter.drawRoundedRect(badge_rect, 8, 8)
             painter.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold if highlighted else QFont.Weight.Normal))
             painter.setPen(QColor("#7DD3FC" if highlighted else "#CBD5E1"))
+            confirm_tag = "LONG BLINK" if snap.confirm_gesture_mode == "long_blink" else "1 BLINK"
             painter.drawText(
                 badge_rect.adjusted(10, 0, -8, 0),
                 Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-                f"{reg.index + 1}. {reg.label}" + (" • 1 BLINK" if highlighted else ""),
+                f"{reg.index + 1}. {reg.label}" + (f" • {confirm_tag}" if highlighted else ""),
             )
 
     def _paint_tile_stage(
@@ -130,11 +131,12 @@ class TileSelectorOverlay(QWidget):
         painter.drawRoundedRect(header_rect, 10, 10)
         painter.setFont(QFont("Segoe UI", 9, QFont.Weight.DemiBold))
         painter.setPen(QColor("#E2E8F0"))
+        confirm_rule = "Long-Blink (0.4-0.8s)" if snap.confirm_gesture_mode == "long_blink" else "Single-Blink"
         painter.drawText(
             header_rect,
             Qt.AlignmentFlag.AlignCenter,
             f"{reg_name}: {snap.total_targets_in_region} target(s) • Page {snap.page_index + 1}/{snap.page_count} • "
-            "Single-Blink = Confirm • Double-Blink / Esc = Cancel",
+            f"{confirm_rule} = Confirm • Double-Blink / Esc = Cancel",
         )
 
         pad_x = 18
@@ -179,10 +181,13 @@ class TileSelectorOverlay(QWidget):
             painter.setFont(QFont("Segoe UI", 10))
             painter.setPen(accent)
             sub_rect = card.adjusted(20, card.height() - 48, -20, -14)
+            confirm_hint = (
+                " • LONG BLINK (0.4-0.8s)" if snap.confirm_gesture_mode == "long_blink" else " • 1 BLINK TO CONFIRM"
+            )
             painter.drawText(
                 sub_rect,
                 Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
-                tile.subtitle + (" • 1 BLINK TO CONFIRM" if highlighted else ""),
+                tile.subtitle + (confirm_hint if highlighted else ""),
             )
 
     def _paint_trial_banner(

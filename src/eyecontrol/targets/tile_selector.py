@@ -132,6 +132,7 @@ class TileSelectorSnapshot:
     trial_active: bool
     trial_prompt: str
     trial_stats_text: str
+    confirm_gesture_mode: str = "long_blink"
 
 
 def generate_screen_regions(cols: int = 3, rows: int = 2) -> tuple[ScreenRegion, ...]:
@@ -472,8 +473,10 @@ class TileSelectorController:
         self,
         config: TileSelectorConfig | None = None,
         rng: Optional[random.Random] = None,
+        confirm_gesture_mode: Literal["long_blink", "single_blink"] = "long_blink",
     ) -> None:
         self._cfg = config or TileSelectorConfig()
+        self._confirm_gesture_mode = confirm_gesture_mode
         self._regions = generate_screen_regions(cols=self._cfg.region_cols, rows=self._cfg.region_rows)
         self._stage = TileSelectorStage.INACTIVE
         self._highlighted_region_idx: Optional[int] = None
@@ -624,7 +627,13 @@ class TileSelectorController:
             )
             return (intent, None, outcome)
 
-        if pattern != BlinkPattern.SINGLE_BLINK:
+        confirm_pattern = (
+            BlinkPattern.LONG_BLINK
+            if self._confirm_gesture_mode == "long_blink"
+            else BlinkPattern.SINGLE_BLINK
+        )
+        if pattern != confirm_pattern:
+            # In long_blink mode, ordinary short blinks do nothing cleanly.
             return (None, None, None)
 
         if self._stage == TileSelectorStage.REGION_PICK:
@@ -742,5 +751,6 @@ class TileSelectorController:
             trial_active=self._trials.active,
             trial_prompt=self._trials.prompt_text(),
             trial_stats_text=self._trials.stats_text(),
+            confirm_gesture_mode=self._confirm_gesture_mode,
         )
 

@@ -66,7 +66,10 @@ def test_lossless_paging_never_drops_targets_for_any_count() -> None:
 
 
 def test_tile_selector_two_step_flow_latch_and_double_blink_cancel() -> None:
-    ctrl = TileSelectorController(TileSelectorConfig(hover_latch_s=1.2))
+    ctrl = TileSelectorController(
+        TileSelectorConfig(hover_latch_s=1.2),
+        confirm_gesture_mode="single_blink",
+    )
     ctrl.activate()
     assert ctrl.stage == TileSelectorStage.REGION_PICK
 
@@ -120,7 +123,11 @@ def test_tile_trial_manager_logs_intended_vs_selected_latency_and_cancels() -> N
         _cand(1, left=1200, top=100),  # Top-Right (region 2)
         _cand(2, left=700, top=650),   # Bottom-Center (region 4)
     ]
-    ctrl = TileSelectorController(TileSelectorConfig(), rng=random.Random(7))
+    ctrl = TileSelectorController(
+        TileSelectorConfig(),
+        rng=random.Random(7),
+        confirm_gesture_mode="single_blink",
+    )
     ctrl.activate()
     intended = ctrl.trial_manager.start(
         candidate_pool=pool,
@@ -161,4 +168,18 @@ def test_tile_trial_manager_logs_intended_vs_selected_latency_and_cancels() -> N
     assert cancel_outcome is not None
     assert cancel_outcome.cancelled is True
     assert "Cancels: 1" in ctrl.trial_manager.stats_text()
+
+
+def test_tile_selector_long_blink_mode_ignores_ordinary_blinks() -> None:
+    ctrl = TileSelectorController(TileSelectorConfig(), confirm_gesture_mode="long_blink")
+    ctrl.activate()
+    ctrl.update_gaze(1.0, norm_x=0.15, norm_y=0.20, gaze_valid=True, tracking_ok=True)
+    # Ordinary single blink does nothing
+    assert ctrl.handle_blink(BlinkPattern.SINGLE_BLINK, timestamp=1.2) == (None, None, None)
+    assert ctrl.locked_region is None
+
+    # Deliberate long blink confirms region lock
+    intent, locked, _ = ctrl.handle_blink(BlinkPattern.LONG_BLINK, timestamp=2.0)
+    assert intent is not None and intent.name == "TILE_REGION_SELECTED"
+    assert locked is not None and locked.index == 0
 
