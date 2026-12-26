@@ -123,7 +123,9 @@ class BlinkDetector:
             duration_ms = duration_s * 1000.0
 
             if self._pending_single is not None:
-                if (timestamp - self._pending_single.timestamp) <= self._cfg.double_blink_window_s:
+                # Compare onset of the 2nd blink against 1st blink completion so a second blink
+                # that starts inside the double-blink window still resolves cleanly as DOUBLE_BLINK.
+                if (started_at - self._pending_single.timestamp) <= self._cfg.double_blink_window_s:
                     self._pending_single = None
                     self._cooldown_until = timestamp + self._cfg.cooldown_s
                     self._suppress_motion_until = timestamp + self._cfg.post_blink_suppress_s

@@ -124,3 +124,19 @@ def test_face_loss_resets_blink_state() -> None:
     assert not detector.is_closed
     assert not detector.has_pending_single
 
+
+def test_rapid_double_blink_partial_reopen_and_late_second_finish_detected() -> None:
+    detector = BlinkDetector(BlinkConfig())
+    # Default config allows partial reopen (~0.35) between rapid blinks and checks 2nd onset
+    detector.update(0.00, 0.05, 0.05)
+    detector.update(0.10, 0.85, 0.85)
+    # Eyes reopen between blinks to ~0.35 (above 0.30, below 0.38 default open_threshold)
+    assert detector.update(0.22, 0.34, 0.35) is None
+    assert detector.has_pending_single
+    # Second closure starts inside double_blink_window_s (0.85 - 0.22 = 0.63s <= 0.72s)
+    # and finishes after window (1.02s), still resolving to DOUBLE_BLINK
+    detector.update(0.85, 0.88, 0.88)
+    ev = detector.update(1.02, 0.15, 0.15)
+    assert ev is not None
+    assert ev.pattern == BlinkPattern.DOUBLE_BLINK
+
