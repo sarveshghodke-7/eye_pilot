@@ -27,10 +27,12 @@ class ScrollMode(str, Enum):
 
 
 class BlinkPattern(str, Enum):
-    """Recognized deliberate blink patterns."""
+    """Recognized deliberate blink and eye-closure patterns."""
 
     SINGLE_BLINK = "BLINK"
     DOUBLE_BLINK = "DOUBLE_BLINK"
+    LONG_BLINK = "LONG_BLINK"
+    PAUSE_CLOSURE = "PAUSE_CLOSURE"
 
 
 class GazeZone(str, Enum):

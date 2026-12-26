@@ -9,6 +9,8 @@ from eyecontrol.core.events import AlertEvent, AppMode, IntentEvent
 
 _ACTION_LABELS: dict[str, tuple[str, bool]] = {
     "BLINK": ("Single Blink", False),
+    "LONG_BLINK_CONFIRM": ("Long Blink Confirm", False),
+    "PAUSE_TOGGLED": ("Pause / Resume Closure", False),
     "OPEN_CANDIDATE": ("Open Candidate", False),
     "CLOSE_CANDIDATE": ("Close Candidate", True),
     "SCROLL_UP_CANDIDATE": ("Scroll Up", False),

@@ -26,12 +26,16 @@ class CameraConfig(BaseModel):
 
 
 class BlinkConfig(BaseModel):
-    """Thresholds and timing windows for blink onset/offset recognition."""
+    """Thresholds and timing windows for deliberate blink and pause-closure recognition."""
 
     close_threshold: float = Field(default=0.55, ge=0.1, le=0.99)
     open_threshold: float = Field(default=0.38, ge=0.01, le=0.9)
     min_blink_duration_s: float = Field(default=0.05, ge=0.01, le=1.0)
     max_blink_duration_s: float = Field(default=0.65, ge=0.1, le=2.0)
+    long_blink_min_s: float = Field(default=0.40, ge=0.20, le=1.20)
+    long_blink_max_s: float = Field(default=0.80, ge=0.40, le=2.00)
+    pause_closure_min_s: float = Field(default=1.50, ge=1.00, le=5.00)
+    confirm_gesture_mode: Literal["long_blink", "single_blink"] = Field(default="long_blink")
     double_blink_window_s: float = Field(default=0.72, ge=0.15, le=1.5)
     cooldown_s: float = Field(default=0.45, ge=0.1, le=5.0)
     post_blink_suppress_s: float = Field(default=0.25, ge=0.0, le=1.5)
@@ -133,7 +137,7 @@ class TargetConfig(BaseModel):
     enabled: bool = Field(default=True)
     dwell_s: float = Field(default=0.55, ge=0.1, le=3.0)
     grace_period_s: float = Field(default=0.18, ge=0.0, le=1.0)
-    blink_latch_s: float = Field(default=1.35, ge=0.2, le=4.0)
+    blink_latch_s: float = Field(default=1.60, ge=0.2, le=4.0)
     min_target_confidence: float = Field(default=0.60, ge=0.1, le=0.99)
     probe_interval_ms: int = Field(default=120, ge=40, le=1000)
     max_area_ratio: float = Field(default=0.55, ge=0.05, le=0.95)
@@ -151,8 +155,14 @@ class TileSelectorConfig(BaseModel):
     max_tiles_per_page: int = Field(default=6, ge=4, le=6)
     region_hysteresis_norm: float = Field(default=0.03, ge=0.0, le=0.10)
     tile_hysteresis_norm: float = Field(default=0.025, ge=0.0, le=0.10)
-    hover_latch_s: float = Field(default=1.35, ge=0.2, le=4.0)
+    hover_latch_s: float = Field(default=1.60, ge=0.2, le=4.0)
     max_region_scan_nodes: int = Field(default=260, ge=50, le=1000)
+
+
+class ReadingSessionConfig(BaseModel):
+    """Configuration for timed normal-reading false-activation tests."""
+
+    default_duration_s: float = Field(default=1800.0, ge=10.0, le=7200.0)
 
 
 class UIConfig(BaseModel):
@@ -180,6 +190,7 @@ class EyeControlSettings(BaseModel):
     filtering: FilterConfig = Field(default_factory=FilterConfig)
     targets: TargetConfig = Field(default_factory=TargetConfig)
     tile_selector: TileSelectorConfig = Field(default_factory=TileSelectorConfig)
+    reading: ReadingSessionConfig = Field(default_factory=ReadingSessionConfig)
     policy: ActionPolicyConfig = Field(default_factory=ActionPolicyConfig)
     ui: UIConfig = Field(default_factory=UIConfig)
     scroll_mode: ScrollMode = Field(default=ScrollMode.ZONE)
