@@ -88,3 +88,28 @@ def test_filter_fixation_lock_holds_steady_under_jitter_and_unlocks_on_saccade()
     for k in range(16, 31):
         out = flt.update(k * 0.033, 0.78, 0.75, valid=True)
     assert out is not None and out[0] > 0.70 and out[1] > 0.68
+
+
+def test_filter_freezes_cursor_across_multi_blink_and_skips_recovery_frames() -> None:
+    flt = CoordinateFilter(
+        FilterConfig(
+            dead_zone_norm=0.0,
+            face_loss_hold_s=0.25,
+            blink_hold_s=1.50,
+            post_blink_settle_frames=2,
+        )
+    )
+    assert flt.update(0.00, 0.42, 0.30, valid=True) == (0.42, 0.30)
+
+    # Prolonged multi-blink sequence (0.90s > face_loss_hold_s=0.25s) stays frozen when hold_only=True
+    for step in range(1, 10):
+        held = flt.update(step * 0.10, 0.0, 0.0, valid=False, hold_only=True)
+        assert held == (0.42, 0.30)
+
+    # First 2 recovery frames while eyelids finish opening do not drag cursor to distorted gaze
+    assert flt.update(0.95, 0.85, 0.85, valid=True, hold_only=False) == (0.42, 0.30)
+    assert flt.update(0.98, 0.85, 0.85, valid=True, hold_only=False) == (0.42, 0.30)
+
+    # Subsequent steady gaze resumes filtering smoothly
+    resumed = flt.update(1.02, 0.42, 0.30, valid=True, hold_only=False)
+    assert resumed == pytest.approx((0.42, 0.30), abs=0.01)

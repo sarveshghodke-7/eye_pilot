@@ -76,6 +76,7 @@ class CoordinateFilter:
         self._fixation_locked: bool = False
         self._settle_count: int = 0
         self._unlock_count: int = 0
+        self._recover_skip_remaining: int = 0
 
     @property
     def last_output(self) -> Optional[tuple[float, float]]:
@@ -93,6 +94,7 @@ class CoordinateFilter:
         self._fixation_locked = False
         self._settle_count = 0
         self._unlock_count = 0
+        self._recover_skip_remaining = 0
 
     def update(
         self,
@@ -100,17 +102,34 @@ class CoordinateFilter:
         x: float,
         y: float,
         valid: bool = True,
+        hold_only: bool = False,
     ) -> Optional[tuple[float, float]]:
-        """Filter one normalized coordinate or hold/suppress on invalid/face-loss frames."""
+        """Filter one normalized coordinate or freeze cleanly during blinks/short face loss."""
         if not valid or not (math.isfinite(x) and math.isfinite(y)):
+            hold_limit = self._cfg.blink_hold_s if hold_only else self._cfg.face_loss_hold_s
             if (
                 self._last_output is not None
                 and self._last_valid_ts is not None
-                and (timestamp - self._last_valid_ts) <= self._cfg.face_loss_hold_s
+                and (timestamp - self._last_valid_ts) <= hold_limit
             ):
+                if hold_only:
+                    self._recover_skip_remaining = max(
+                        self._recover_skip_remaining, int(self._cfg.post_blink_settle_frames)
+                    )
                 return self._last_output
             self.reset()
             return None
+
+        if hold_only:
+            self._recover_skip_remaining = max(
+                self._recover_skip_remaining, int(self._cfg.post_blink_settle_frames)
+            )
+            return self._last_output
+
+        if self._recover_skip_remaining > 0 and self._last_output is not None:
+            self._recover_skip_remaining -= 1
+            self._last_valid_ts = timestamp
+            return self._last_output
 
         cx = max(0.0, min(1.0, x))
         cy = max(0.0, min(1.0, y))
