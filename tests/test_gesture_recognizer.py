@@ -137,3 +137,32 @@ def test_blink_events_emit_open_and_close_candidates() -> None:
     assert [i.name for i in res_close] == ["CLOSE_CANDIDATE"]
     assert res_close[0].target_label == "Untitled - Notepad"
 
+
+def test_long_blink_confirm_mode_ignores_ordinary_blinks() -> None:
+    rec = GestureRecognizer(confirm_gesture_mode="long_blink")
+    ordinary = BlinkEvent(
+        pattern=BlinkPattern.SINGLE_BLINK,
+        timestamp=1.0,
+        confidence=0.9,
+        duration_ms=140.0,
+        reason="Ordinary blink",
+    )
+    assert (
+        rec.process(_sample(1.0, has_eligible_target=True, target_label="Save"), blink_event=ordinary)
+        == []
+    )
+
+    deliberate = BlinkEvent(
+        pattern=BlinkPattern.LONG_BLINK,
+        timestamp=2.0,
+        confidence=0.92,
+        duration_ms=550.0,
+        reason="Long blink",
+    )
+    res = rec.process(
+        _sample(2.0, has_eligible_target=True, target_label="Save"),
+        blink_event=deliberate,
+    )
+    assert [i.name for i in res] == ["OPEN_CANDIDATE"]
+    assert res[0].target_label == "Save"
+

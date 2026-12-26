@@ -90,6 +90,7 @@ def test_state_machine_emits_open_candidate_only_when_dwell_eligible() -> None:
             max_blink_duration_s=0.50,
             double_blink_window_s=0.35,
             cooldown_s=0.50,
+            confirm_gesture_mode="single_blink",
         ),
         targets=TargetConfig(dwell_s=0.30, min_target_confidence=0.65),
     )

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import deque
-from typing import Optional
+from typing import Literal, Optional
 
 from eyecontrol.config.settings import GazeZoneConfig
 from eyecontrol.core.events import (
@@ -24,10 +24,12 @@ class GestureRecognizer:
         zone_config: GazeZoneConfig | None = None,
         scroll_mode: ScrollMode = ScrollMode.ZONE,
         min_confidence: float = 0.55,
+        confirm_gesture_mode: Literal["long_blink", "single_blink"] = "single_blink",
     ) -> None:
         self._cfg = zone_config or GazeZoneConfig()
         self._scroll_mode = scroll_mode
         self._min_confidence = min_confidence
+        self._confirm_gesture_mode = confirm_gesture_mode
 
         self._current_zone: GazeZone = GazeZone.CENTER
         self._zone_entered_at: Optional[float] = None
@@ -116,6 +118,12 @@ class GestureRecognizer:
 
         # 1. Blink-driven intents take precedence over zone/movement proposals.
         if blink_event is not None:
+            if blink_event.pattern == BlinkPattern.PAUSE_CLOSURE:
+                self._latched_target = None
+                self._pending_nav = None
+                self._y_history.clear()
+                return intents
+
             if blink_event.pattern == BlinkPattern.DOUBLE_BLINK:
                 self._latched_target = None
                 self._pending_nav = None
@@ -132,50 +140,17 @@ class GestureRecognizer:
                 )
                 return intents
 
+            if blink_event.pattern == BlinkPattern.LONG_BLINK:
+                self._y_history.clear()
+                intents.append(self._build_confirm_intent(sample, blink_event, "long_blink"))
+                return intents
+
             if blink_event.pattern == BlinkPattern.SINGLE_BLINK:
                 self._y_history.clear()
-                target_info = (
-                    (sample.target_id, sample.target_label, sample.confidence)
-                    if (sample.has_eligible_target and sample.target_label)
-                    else self._latched_target
-                )
-                if target_info is not None:
-                    self._latched_target = None
-                    self._pending_nav = None
-                    intents.append(
-                        IntentEvent(
-                            name="OPEN_CANDIDATE",
-                            confidence=min(target_info[2], blink_event.confidence),
-                            timestamp=blink_event.timestamp,
-                            source="single_blink_on_target",
-                            reason=blink_event.reason,
-                            target_id=target_info[0],
-                            target_label=target_info[1],
-                        )
-                    )
-                elif self._pending_nav is not None:
-                    nav_label, _exp, nav_conf = self._pending_nav
-                    self._pending_nav = None
-                    intents.append(
-                        IntentEvent(
-                            name="CONFIRM_CANDIDATE",
-                            confidence=min(nav_conf, blink_event.confidence),
-                            timestamp=blink_event.timestamp,
-                            source="single_blink_nav_confirm",
-                            reason=f"Single blink confirmed pending {nav_label}",
-                            target_label=nav_label,
-                        )
-                    )
-                else:
-                    intents.append(
-                        IntentEvent(
-                            name="BLINK",
-                            confidence=min(sample.confidence, blink_event.confidence),
-                            timestamp=blink_event.timestamp,
-                            source="single_blink",
-                            reason=blink_event.reason,
-                        )
-                    )
+                if self._confirm_gesture_mode == "long_blink":
+                    # Phase 3: ordinary single blinks must do nothing.
+                    return intents
+                intents.append(self._build_confirm_intent(sample, blink_event, "single_blink"))
                 return intents
 
         if not sample.gaze_valid or suppress_motion_intents:
@@ -243,6 +218,49 @@ class GestureRecognizer:
                 )
 
         return intents
+
+    def _build_confirm_intent(
+        self,
+        sample: TrackingSample,
+        blink_event: BlinkEvent,
+        source_prefix: str,
+    ) -> IntentEvent:
+        target_info = (
+            (sample.target_id, sample.target_label, sample.confidence)
+            if (sample.has_eligible_target and sample.target_label)
+            else self._latched_target
+        )
+        if target_info is not None:
+            self._latched_target = None
+            self._pending_nav = None
+            return IntentEvent(
+                name="OPEN_CANDIDATE",
+                confidence=min(target_info[2], blink_event.confidence),
+                timestamp=blink_event.timestamp,
+                source=f"{source_prefix}_on_target",
+                reason=blink_event.reason,
+                target_id=target_info[0],
+                target_label=target_info[1],
+            )
+        if self._pending_nav is not None:
+            nav_label, _exp, nav_conf = self._pending_nav
+            self._pending_nav = None
+            return IntentEvent(
+                name="CONFIRM_CANDIDATE",
+                confidence=min(nav_conf, blink_event.confidence),
+                timestamp=blink_event.timestamp,
+                source=f"{source_prefix}_nav_confirm",
+                reason=f"{source_prefix.replace('_', ' ').title()} confirmed pending {nav_label}",
+                target_label=nav_label,
+            )
+        fallback_name = "LONG_BLINK_CONFIRM" if source_prefix == "long_blink" else "BLINK"
+        return IntentEvent(
+            name=fallback_name,
+            confidence=min(sample.confidence, blink_event.confidence),
+            timestamp=blink_event.timestamp,
+            source=source_prefix,
+            reason=blink_event.reason,
+        )
 
     def _check_vertical_movement(self, sample: TrackingSample) -> Optional[IntentEvent]:
         """Detect rapid vertical gaze delta within the configured time window."""

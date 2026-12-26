@@ -22,6 +22,7 @@ def _settings(scroll_mode: ScrollMode = ScrollMode.ZONE) -> EyeControlSettings:
             double_blink_window_s=0.40,
             cooldown_s=0.60,
             post_blink_suppress_s=0.25,
+            confirm_gesture_mode="single_blink",
         ),
         zones=GazeZoneConfig(
             scroll_dwell_s=0.35,
