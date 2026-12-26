@@ -14,6 +14,7 @@ def _make_detector() -> BlinkDetector:
             max_blink_duration_s=0.60,
             double_blink_window_s=0.50,
             cooldown_s=0.80,
+            confirm_gesture_mode="single_blink",
             require_both_eyes=True,
         )
     )
@@ -139,4 +140,41 @@ def test_rapid_double_blink_partial_reopen_and_late_second_finish_detected() -> 
     ev = detector.update(1.02, 0.15, 0.15)
     assert ev is not None
     assert ev.pattern == BlinkPattern.DOUBLE_BLINK
+
+
+def test_long_blink_and_distinct_pause_closure_with_deadband() -> None:
+    detector = BlinkDetector(
+        BlinkConfig(
+            close_threshold=0.55,
+            open_threshold=0.38,
+            long_blink_min_s=0.40,
+            long_blink_max_s=0.80,
+            pause_closure_min_s=1.50,
+            cooldown_s=0.30,
+        )
+    )
+    # 0.14s ordinary blink emits SINGLE_BLINK only after double window; never LONG_BLINK
+    detector.update(0.00, 0.05, 0.05)
+    detector.update(0.10, 0.85, 0.85)
+    assert detector.update(0.24, 0.10, 0.10) is None
+    ev_ord = detector.update(1.05, 0.05, 0.05)
+    assert ev_ord is not None and ev_ord.pattern == BlinkPattern.SINGLE_BLINK
+
+    # 0.55s deliberate blink (within 0.40..0.80s) emits LONG_BLINK immediately on reopen
+    detector.update(1.45, 0.90, 0.90)
+    assert detector.update(1.85, 0.90, 0.90) is None
+    ev_long = detector.update(2.00, 0.10, 0.10)
+    assert ev_long is not None and ev_long.pattern == BlinkPattern.LONG_BLINK
+
+    # 1.00s closure sits in [0.80, 1.50) deadband -> emits nothing
+    detector.update(2.40, 0.90, 0.90)
+    assert detector.update(3.40, 0.10, 0.10) is None
+
+    # >= 1.50s sustained closure emits PAUSE_CLOSURE once while still closed, nothing on reopen
+    detector.update(4.00, 0.92, 0.92)
+    assert detector.update(5.40, 0.92, 0.92) is None
+    ev_pause = detector.update(5.55, 0.92, 0.92)
+    assert ev_pause is not None and ev_pause.pattern == BlinkPattern.PAUSE_CLOSURE
+    assert detector.update(5.80, 0.92, 0.92) is None
+    assert detector.update(5.90, 0.10, 0.10) is None
 
