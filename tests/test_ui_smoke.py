@@ -404,8 +404,8 @@ def test_tile_selector_overlay_and_trial_logging_non_activating(
     controller._on_sample(_frame(1.00, nx, ny, 0.05), None)
     controller._on_sample(_frame(1.10, nx, ny, 0.80), None)
     controller._on_sample(_frame(1.22, nx, ny, 0.05), None)
-    # Wait out double-blink disambiguation window cleanly
-    controller._on_sample(_frame(1.90, nx, ny, 0.05), None)
+    # Wait out double-blink disambiguation window (0.72s) cleanly
+    controller._on_sample(_frame(2.05, nx, ny, 0.05), None)
 
     locked = controller._tile_selector.locked_region
     assert locked is not None
@@ -417,7 +417,7 @@ def test_tile_selector_overlay_and_trial_logging_non_activating(
     controller._on_sample(_frame(3.10, 0.16, 0.25, 0.05), None)
     controller._on_sample(_frame(3.20, 0.16, 0.25, 0.80), None)
     controller._on_sample(_frame(3.32, 0.16, 0.25, 0.05), None)
-    controller._on_sample(_frame(4.00, 0.16, 0.25, 0.05), None)
+    controller._on_sample(_frame(4.15, 0.16, 0.25, 0.05), None)
 
     lines = [
         json.loads(line)

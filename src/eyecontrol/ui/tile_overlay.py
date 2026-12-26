@@ -93,7 +93,7 @@ class TileSelectorOverlay(QWidget):
             painter.drawText(
                 badge_rect.adjusted(10, 0, -8, 0),
                 Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-                f"{reg.index + 1}. {reg.label}" + (" • BLINK" if highlighted else ""),
+                f"{reg.index + 1}. {reg.label}" + (" • 1 BLINK" if highlighted else ""),
             )
 
     def _paint_tile_stage(
@@ -134,7 +134,7 @@ class TileSelectorOverlay(QWidget):
             header_rect,
             Qt.AlignmentFlag.AlignCenter,
             f"{reg_name}: {snap.total_targets_in_region} target(s) • Page {snap.page_index + 1}/{snap.page_count} • "
-            "Look at Tile + Blink to Confirm • Double-Blink / Esc to Cancel",
+            "Single-Blink = Confirm • Double-Blink / Esc = Cancel",
         )
 
         pad_x = 18
@@ -182,7 +182,7 @@ class TileSelectorOverlay(QWidget):
             painter.drawText(
                 sub_rect,
                 Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
-                tile.subtitle + (" • BLINK TO CONFIRM" if highlighted else ""),
+                tile.subtitle + (" • 1 BLINK TO CONFIRM" if highlighted else ""),
             )
 
     def _paint_trial_banner(

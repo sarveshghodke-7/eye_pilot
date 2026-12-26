@@ -1003,13 +1003,24 @@ class EyeControlAppController:
                 calibrated = True
 
         filtered_valid = tracking_ok and conf >= self._settings.min_tracking_confidence
-        filtered = self._coord_filter.update(sample.timestamp, raw_x, raw_y, valid=filtered_valid)
+        blink_hold = bool(
+            sample.face_detected
+            and sample.confidence >= self._settings.min_tracking_confidence
+            and (not sample.gaze_valid or self._state_machine._blink_detector.is_closed)
+        )
+        filtered = self._coord_filter.update(
+            sample.timestamp,
+            raw_x,
+            raw_y,
+            valid=filtered_valid,
+            hold_only=blink_hold,
+        )
 
         show_cursor = (
             self._pointer_preview_enabled
             and self._state_machine.mode == AppMode.PREVIEW
             and filtered is not None
-            and filtered_valid
+            and (filtered_valid or blink_hold)
         )
         if show_cursor and filtered is not None:
             snapped = bool(
