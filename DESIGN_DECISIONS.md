@@ -83,6 +83,11 @@ Desktop targets that are known to be inconsistent or unsupported without further
 - **Clearly separated pause/resume eye closure (`pause_closure_min_s = 1.50s`):** A `0.70s` silent deadband `(0.80s, 1.50s)` separates deliberate confirmation from `PAUSE_CLOSURE`. `InteractionStateMachine.poll_pause_closure()` maintains a dedicated detector latched per closure so holding eyes closed `>= 1.50s` pauses `PREVIEW -> PAUSED` immediately (blocking all intents while keeping camera pause-watch active) and a fresh `>= 1.50s` closure resumes `PAUSED -> PREVIEW` without firing confirm gestures on reopen.
 - **Timed normal-reading session (`ReadingSessionMonitor`):** Tracks configurable timed reading sessions (1 min / 5 min / 30 min = `1800s`), counting observed natural blinks alongside any accidental activations (`reading_false_activation`) and emitting a `reading_session_summary` JSONL record upon completion or stop.
 
+## 12. Phase 4: Release Gate Evaluator (`PREVIEW` Only)
+- **Exact one-sided 95% binomial lower bound (`src/eyecontrol/core/gates.py`):** Evaluates empirical confirmed selection accuracy (`correct / confirmed`, keeping explicit cancels separate so cancelling a region never inflates error rate) alongside the Clopper-Pearson one-sided `95%` lower confidence bound (`math.lgamma`), requiring `>= 0.99` (mathematically satisfied by `300/300` error-free trials).
+- **Explicit 30-minute reading and `< 3.0s` latency checks (`evaluate_gate_log`):** Requires at least one completed reading session lasting `>= 1800s` with `0` false activations (`5m` and `1m` practice runs do not satisfy the 30-minute gate), and checks initial-target (`page_turns == 0`) median confirmation time `< 3.0s`.
+- **Fail-closed safety invariant preserved:** Phase 4 adds read-only reporting (`scripts/evaluate_gates.py`, **Check Gates** button in Diagnostics, and live `Release Gates:` label) without enabling `ENABLED` mode or attaching OS action adapters (`allow_execution_phase` remains `false`).
+
 
 
 
