@@ -165,6 +165,16 @@ class ReadingSessionConfig(BaseModel):
     default_duration_s: float = Field(default=1800.0, ge=10.0, le=7200.0)
 
 
+class GateConfig(BaseModel):
+    """Thresholds defining the pre-execution readiness gates (evaluated in PREVIEW mode)."""
+
+    min_accuracy: float = Field(default=0.99, ge=0.50, le=1.0)
+    confidence_level: float = Field(default=0.95, ge=0.80, le=0.999)
+    max_reading_false_activations: int = Field(default=0, ge=0, le=100)
+    min_reading_duration_s: float = Field(default=1800.0, ge=10.0, le=7200.0)
+    max_median_selection_s: float = Field(default=3.0, ge=0.2, le=30.0)
+
+
 class UIConfig(BaseModel):
     """Overlay and diagnostics UI configuration."""
 
@@ -191,6 +201,7 @@ class EyeControlSettings(BaseModel):
     targets: TargetConfig = Field(default_factory=TargetConfig)
     tile_selector: TileSelectorConfig = Field(default_factory=TileSelectorConfig)
     reading: ReadingSessionConfig = Field(default_factory=ReadingSessionConfig)
+    gates: GateConfig = Field(default_factory=GateConfig)
     policy: ActionPolicyConfig = Field(default_factory=ActionPolicyConfig)
     ui: UIConfig = Field(default_factory=UIConfig)
     scroll_mode: ScrollMode = Field(default=ScrollMode.ZONE)
