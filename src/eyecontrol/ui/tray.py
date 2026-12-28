@@ -44,6 +44,7 @@ class EyeControlTray(QSystemTrayIcon):
         on_delete_calibration: Optional[Callable[[], None]] = None,
         on_toggle_tile_selector: Optional[Callable[[], None]] = None,
         on_toggle_tile_trial: Optional[Callable[[], None]] = None,
+        on_check_gates: Optional[Callable[[], None]] = None,
     ) -> None:
         super().__init__(_create_tray_icon(), parent)
         self.setToolTip("EyeControl (PREVIEW ONLY)")
@@ -91,6 +92,11 @@ class EyeControlTray(QSystemTrayIcon):
             trial_action = QAction("Start / Stop Tile Trial", menu)
             trial_action.triggered.connect(on_toggle_tile_trial)
             menu.addAction(trial_action)
+
+        if on_check_gates is not None:
+            gate_action = QAction("Check Release Gates", menu)
+            gate_action.triggered.connect(on_check_gates)
+            menu.addAction(gate_action)
 
         self._pause_action = QAction("Pause Tracking", menu)
         self._pause_action.triggered.connect(on_toggle_pause)

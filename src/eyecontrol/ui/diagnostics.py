@@ -35,6 +35,7 @@ from eyecontrol.core.events import (
     TargetProbeReport,
     TrackingSample,
 )
+from eyecontrol.core.gates import GateEvaluationReport
 from eyecontrol.targets.dwell import DwellState
 from eyecontrol.targets.tile_selector import TileSelectorSnapshot
 
@@ -70,6 +71,7 @@ class DiagnosticsWindow(QMainWindow):
         on_toggle_tile_trial: Optional[Callable[[], None]] = None,
         on_cancel_tile_selector: Optional[Callable[[], None]] = None,
         on_toggle_reading_session: Optional[Callable[[float], None]] = None,
+        on_check_gates: Optional[Callable[[], None]] = None,
         on_run_uia_probe: Optional[Callable[[], None]] = None,
         recenter_shortcut: str = "Ctrl+Alt+C",
         tile_selector_shortcut: str = "Ctrl+Alt+T",
@@ -93,6 +95,7 @@ class DiagnosticsWindow(QMainWindow):
         self._on_toggle_tile_trial = on_toggle_tile_trial
         self._on_cancel_tile_selector = on_cancel_tile_selector
         self._on_toggle_reading_session = on_toggle_reading_session
+        self._on_check_gates = on_check_gates
         self._on_run_uia_probe = on_run_uia_probe
 
         self.setWindowTitle("EyeControl — Diagnostics (PREVIEW ONLY)")
@@ -235,6 +238,13 @@ class DiagnosticsWindow(QMainWindow):
         else:
             self._reading_btn.setEnabled(False)
         tile_row.addWidget(self._reading_btn)
+
+        self._check_gates_btn = QPushButton("Check Gates")
+        if self._on_check_gates is not None:
+            self._check_gates_btn.clicked.connect(self._on_check_gates)
+        else:
+            self._check_gates_btn.setEnabled(False)
+        tile_row.addWidget(self._check_gates_btn)
         left_col.addLayout(tile_row)
 
         btn_row = QHBoxLayout()
@@ -268,6 +278,8 @@ class DiagnosticsWindow(QMainWindow):
         self._tile_status_label.setWordWrap(True)
         self._reading_status_label = QLabel("Idle")
         self._reading_status_label.setWordWrap(True)
+        self._gate_status_label = QLabel("PREVIEW LOCKED (0 trials)")
+        self._gate_status_label.setWordWrap(True)
         self._gesture_rule_label = QLabel(gesture_rule_text)
         self._gesture_rule_label.setWordWrap(True)
         self._intent_stats_label = QLabel("No intents yet")
@@ -295,6 +307,7 @@ class DiagnosticsWindow(QMainWindow):
         form.addRow("Hovered Target:", self._target_label)
         form.addRow("Tile Selector:", self._tile_status_label)
         form.addRow("Reading Test:", self._reading_status_label)
+        form.addRow("Release Gates:", self._gate_status_label)
         form.addRow("Gesture Rule:", self._gesture_rule_label)
         form.addRow("Intent Summary:", self._intent_stats_label)
         form.addRow("Head Pose:", self._head_label)
@@ -538,6 +551,31 @@ class DiagnosticsWindow(QMainWindow):
         self._reading_status_label.setText(text)
         self._reading_btn.setText("Stop Reading Test" if active else "Start Reading Test")
         self._reading_duration_combo.setEnabled(not active)
+
+    def update_gate_status(self, report: GateEvaluationReport) -> None:
+        self._gate_status_label.setText(report.short_status_line())
+
+    def show_gate_report(self, report: GateEvaluationReport) -> None:
+        lines = [
+            f"Summary: {report.short_status_line()}",
+            f"Compatible v4 Calibration Traces: {report.calibration_trace_count}",
+            "",
+        ]
+        for idx, g in enumerate(report.gates, start=1):
+            tag = "PASS" if g.passed else "FAIL"
+            lines.append(f"Gate {idx} [{tag}] {g.name}")
+            lines.append(f"  Required: {g.required}")
+            lines.append(f"  Measured: {g.measured}")
+            if not g.passed:
+                lines.append(f"  Blocker : {g.summary}")
+        if report.region_accuracy:
+            lines.append("")
+            lines.append("Per-region confirmed accuracy:")
+            for reg_lbl, stats in report.region_accuracy.items():
+                lines.append(
+                    f"  - {reg_lbl}: {stats['correct']}/{stats['confirmed']} ({stats['accuracy'] * 100:.1f}%)"
+                )
+        QMessageBox.information(self, "EyeControl — Pre-Action Release Gates (PREVIEW ONLY)", "\n".join(lines))
 
     def closeEvent(self, event: QCloseEvent) -> None:
         # Closing the diagnostics window hides it to the tray instead of killing background preview.
