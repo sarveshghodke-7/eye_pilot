@@ -28,6 +28,7 @@ from eyecontrol.core.events import (
     TargetCandidate,
     TrackingSample,
 )
+from eyecontrol.core.gates import GateEvaluationReport, evaluate_gate_log
 from eyecontrol.core.reading_session import ReadingSessionMonitor
 from eyecontrol.core.state_machine import InteractionStateMachine
 from eyecontrol.diagnostics_cli import print_diagnostics
@@ -438,6 +439,7 @@ class EyeControlAppController:
             on_toggle_tile_trial=self.toggle_tile_trial,
             on_cancel_tile_selector=self.cancel_tile_selector,
             on_toggle_reading_session=self.toggle_reading_session,
+            on_check_gates=self.show_gate_report,
             on_run_uia_probe=self.run_uia_probe,
             recenter_shortcut=settings.ui.recenter_shortcut,
             tile_selector_shortcut=settings.ui.tile_selector_shortcut,
@@ -460,11 +462,13 @@ class EyeControlAppController:
             on_delete_calibration=self.delete_calibration,
             on_toggle_tile_selector=self.toggle_tile_selector,
             on_toggle_tile_trial=self.toggle_tile_trial,
+            on_check_gates=self.show_gate_report,
         )
         self._tray.set_recenter_enabled(self._allow_recenter)
         self._tray.set_tile_selector_checked(self._tile_selector.active)
 
         self._load_persisted_calibration()
+        self.refresh_gate_status()
 
         self._appearance_worker = AppearanceWorker(settings)
         self._appearance_worker.status_note.connect(self._on_appearance_status)
@@ -671,6 +675,7 @@ class EyeControlAppController:
             outcome = self._tile_selector.trial_manager.record_cancel(now)
             if outcome is not None:
                 self._logger.log_tile_trial(self._state_machine.mode, outcome.to_log_dict())
+                self.refresh_gate_status()
         if intent is not None:
             self._emit_preview_intent(intent)
         snap = self._tile_selector.snapshot()
@@ -685,12 +690,28 @@ class EyeControlAppController:
             self._diagnostics.append_alert(alert)
             self._logger.log_alert(alert, self._state_machine.mode)
 
+    def refresh_gate_status(self) -> GateEvaluationReport:
+        traces = CalibrationTraceStore.list_traces(self._settings.calibration_traces_dir)
+        report = evaluate_gate_log(
+            log_path=self._settings.event_log_path,
+            config=self._settings.gates,
+            calibration_trace_count=len(traces),
+        )
+        self._diagnostics.update_gate_status(report)
+        return report
+
+    def show_gate_report(self) -> None:
+        report = self.refresh_gate_status()
+        self._logger.log_status("gate_check", self._state_machine.mode, report.short_status_line())
+        self._diagnostics.show_gate_report(report)
+
     def toggle_reading_session(self, duration_s: Optional[float] = None) -> None:
         now = time.monotonic()
         if self._reading_monitor.active:
             summary = self._reading_monitor.stop(now, completed=False)
             if summary is not None:
                 self._logger.log_reading_session_summary(self._state_machine.mode, summary.to_log_dict())
+                self.refresh_gate_status()
             self._diagnostics.update_reading_status(self._reading_monitor.status_text(now), active=False)
             return
 
@@ -991,6 +1012,7 @@ class EyeControlAppController:
                     self._logger.log_reading_false_activation(AppMode.PAUSED, rec)
                 if summary is not None:
                     self._logger.log_reading_session_summary(AppMode.PAUSED, summary.to_log_dict())
+                    self.refresh_gate_status()
                 self._diagnostics.update_reading_status(
                     self._reading_monitor.status_text(sample.timestamp),
                     active=self._reading_monitor.active,
@@ -1041,6 +1063,7 @@ class EyeControlAppController:
                     )
                 if outcome is not None:
                     self._logger.log_tile_trial(self._state_machine.mode, outcome.to_log_dict())
+                    self.refresh_gate_status()
                 if intent is not None:
                     frame_intents.append(intent)
                     self._emit_preview_intent(intent)
@@ -1101,6 +1124,7 @@ class EyeControlAppController:
                 self._logger.log_reading_false_activation(self._state_machine.mode, rec)
             if summary is not None:
                 self._logger.log_reading_session_summary(self._state_machine.mode, summary.to_log_dict())
+                self.refresh_gate_status()
             self._diagnostics.update_reading_status(
                 self._reading_monitor.status_text(sample.timestamp),
                 active=self._reading_monitor.active,

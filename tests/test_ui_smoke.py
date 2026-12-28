@@ -448,6 +448,12 @@ def test_tile_selector_overlay_and_trial_logging_non_activating(
     assert any(r.get("type") == "reading_session_summary" for r in lines)
     assert all(r.get("executed") is False for r in lines if r.get("type") == "alert")
 
+    # Phase 4 release gate label updates live without unlocking OS execution
+    gate_rep = controller.refresh_gate_status()
+    assert gate_rep.confirmed_trials == 1
+    assert gate_rep.all_gates_passed is False
+    assert "PREVIEW LOCKED" in controller._diagnostics._gate_status_label.text()
+
     controller.set_tile_selector_enabled(False)
     assert not controller._tile_overlay.isVisible()
 
