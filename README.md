@@ -74,9 +74,18 @@ Optional flags:
 .\.venv\Scripts\pytest.exe
 ```
 
-## Privacy & Safety Guarantees (Phase 0/1)
+All `78` headless tests verify perception features, blink/long-blink/pause state machines, coordinate filtering, gaze calibration/benchmarking, UIA region enumeration, lossless tile paging, non-activating overlays, timed reading monitoring, and Phase 4 release gate checks without requiring a webcam.
 
-- All inference runs locally; no webcam frames are saved to disk or transmitted over the network.
-- `logs/events.jsonl` records only timestamps, mode, intent/action labels, confidence values, and non-sensitive reasons.
-- `PREVIEW` mode blocks all OS execution at a central policy gate (`PreviewPolicy`). Real desktop action adapters are not enabled in Phase 0/1.
+## Documentation Pack & Troubleshooting
+
+- Start with [docs/README.md](file:///d:/EyePilot/eye_pilot/docs/README.md), [docs/08_TESTING_RUNBOOK.md](file:///d:/EyePilot/eye_pilot/docs/08_TESTING_RUNBOOK.md) (step-by-step live webcam evaluation checklist), [docs/09_CONFIGURATION_REFERENCE.md](file:///d:/EyePilot/eye_pilot/docs/09_CONFIGURATION_REFERENCE.md) (all `EyeControlSettings` fields & shortcuts), and [DESIGN_DECISIONS.md](file:///d:/EyePilot/eye_pilot/DESIGN_DECISIONS.md).
+- **Camera busy or permission error:** Close other webcam apps (Zoom/Teams/Camera), check Windows Settings -> Privacy & security -> Camera, or pass `--camera-index 1`.
+- **UIA target shows `Ineligible` or `Blocked`:** Elevated (Administrator / UAC) apps cannot be inspected by a non-admin process due to Windows UIPI; custom/canvas apps may fall back to window geometry or report `unsupported_reason`.
+- **Posture change shifts top/bottom reach:** Press `Ctrl+Alt+C` (**Re-Center 1-Pt**, with **Allow 1-pt re-center** enabled) when changing chair distance; keep **Allow 1-pt re-center** unchecked only during controlled multi-session baseline traces.
+
+## Privacy & Safety Guarantees
+
+- All inference runs locally; no webcam frames are saved to disk or transmitted over the network (`save_raw_video = False`).
+- `logs/events.jsonl` and `calibration/traces/` record only timestamps, mode, feature vectors, trial/reading metadata, and anonymized labels/confidences.
+- `PREVIEW` mode blocks all OS execution at a central policy gate (`PreviewPolicy`). Real desktop action adapters stay locked until Phase 4 release gates pass and you explicitly opt in.
 

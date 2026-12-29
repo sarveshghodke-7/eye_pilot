@@ -1,46 +1,19 @@
-# 7. Instructions for AntiGravity
+# 7. Contributor & Maintenance Guide
 
-You are implementing EyeControl according to the documents in this directory. Treat these documents as the requirements source of truth.
+Treat [README.md](file:///d:/EyePilot/eye_pilot/docs/README.md) and `docs/01_*.md`–`docs/09_*.md` as the engineering source of truth.
 
-## Work style
-1. Inspect the existing repository before changing it. If empty, create a clean Python project.
-2. Read `01_PROJECT_BRIEF.md` through `06_SAFETY_PRIVACY_AND_RISKS.md` before coding.
-3. Implement only Phase 0 and Phase 1 first. Do not jump ahead to real desktop actions.
-4. Create small modules with explicit interfaces and type hints. Keep camera perception independent from intent recognition and OS actions.
-5. Add unit tests for the gesture state machine before wiring it to webcam events.
-6. Use configuration for thresholds, dwell, cooldown, camera index, scroll mode, and action policy.
-7. Use safe defaults in code and config. `PREVIEW` must block all execution at a central policy gate, not merely by hiding UI controls.
-8. Do not save or transmit webcam frames. Log only timestamps, event labels, confidence values, and non-sensitive diagnostics.
-9. Verify MediaPipe APIs and landmark/blendshape names against the official current documentation; don't guess indices or API signatures.
-10. Run tests, report actual results, and list known limitations. Never claim a feature works if it is only stubbed.
+## Engineering Rules
+1. Keep perception (`camera/`, `vision/`), geometry & calibration (`gaze/`), desktop UIA (`targets/`), gesture recognizers (`gestures/`, `core/`), overlays (`ui/`), and execution gating (`actions/preview.py`) strictly decoupled via frozen dataclasses in `core/events.py`.
+2. **Never bypass `PREVIEW` safety invariants:** `allow_execution_phase` remains `False`, `PreviewPolicy.evaluate()` always returns `executed=False`, and `load_settings()` coerces tampered configs back to `PREVIEW`.
+3. **Never substitute head movement for eye gaze** and never tune models on leaked adjacent video frames — keep `LeaveOneGroupOut` grouped by target index and check `detect_head_target_confounding`.
+4. **Never store or upload webcam frames:** `save_raw_video` stays `False`; `calibration/traces/` stores only anonymized `v4` feature floats (`FEATURE_NAMES`) and `logs/events.jsonl` records only non-sensitive metadata.
+5. **Verify exact MediaPipe indices/blendshapes and PySide6 flags** against the installed packages; run `.\.venv\Scripts\pytest.exe` and `python -m eyecontrol --diagnostics` after changes and report only measured outputs.
 
-## Phase 0/1 deliverables
-- `pyproject.toml` or pinned requirements file.
-- `README.md` with Windows PowerShell setup instructions.
-- `src/eyecontrol/` package with camera source, face tracker, blink detector, intent/state machine, preview policy, alert UI, config, and logging.
-- `tests/` with deterministic tests for blink recognition, cooldown, mode transitions, and safety gate.
-- A runnable preview application using the built-in webcam.
-- A visible alert overlay or equivalent UI that displays predicted actions without stealing focus.
-- A diagnostics screen showing tracking state, blink scores, selected scroll mode, and current mode.
-- A `DESIGN_DECISIONS.md` explaining trade-offs and unsupported desktop targets.
+## Current Deliverables Implemented (`Phases 1–4`, `PREVIEW` Only)
+- [pyproject.toml](file:///d:/EyePilot/eye_pilot/pyproject.toml) targeting Python `>=3.10,<3.13` with `pytest>=8.0.0,<9.0.0`.
+- `src/eyecontrol/`: modular pipeline including timestamped `v4` calibration traces (`calibration/traces/`), unified offline evaluator (`scripts/evaluate_gaze.py`), 3×2 UIA region tile selector + lossless paging + trial manager, multi-blink cursor freeze, `0.40–0.80 s` long-blink confirm + `>= 1.50 s` closure pause/resume, timed reading monitor, and statistical gate evaluator (`scripts/evaluate_gates.py`).
+- `tests/`: `78` headless deterministic tests covering blink hysteresis, deliberate long-blink/pause separation, coordinate filtering, gaze geometry & regression, multi-session benchmarking, STA UIA region filtering, lossless paging, non-activating overlays, trial logging, reading sessions, and release gate checks.
+- [DESIGN_DECISIONS.md](file:///d:/EyePilot/eye_pilot/DESIGN_DECISIONS.md) documenting all trade-offs, UIA limitations, and Phase 1–4 rebuild rationales.
 
-## Explicitly do NOT do in Phase 0/1
-- Do not send Alt+F4.
-- Do not synthesize clicks or keypresses.
-- Do not actually scroll the desktop.
-- Do not move the real cursor by default.
-- Do not create a separate launcher.
-- Do not add cloud inference or analytics.
-- Do not implement a Windows service.
-- Do not claim calibrated gaze pointer support until calibration and held-out evaluation exist.
-
-## Phase 1 done means
-- The app opens the built-in camera or gives a clear actionable error.
-- Face and blink signals appear in a diagnostic view.
-- Controlled blink patterns emit the expected event labels.
-- Top/bottom zone and vertical movement modes emit preview events.
-- Alerts show action names such as `Scroll Down`, `Scroll Up`, `Open Candidate`, `Close Candidate`, `Switch Previous`, `Switch Next`.
-- No real OS action can occur in preview mode.
-- Tests pass and the limitations are documented.
-
-After Phase 1, stop and summarize: files changed, tests run and results, manual verification instructions, current limitations, and the next recommended milestone. Do not continue into Phase 2 without explicit user direction.
+## Explicitly Deferred Behind Phase 4 Release Gates
+Real OS actions (`Phase 5`: `move_os_cursor`, mouse clicks, OS scrolling, app switching, `Alt+F4`/window close) and Windows sign-in startup (`Phase 6`) stay disabled until live webcam logs pass all three `evaluate_gates.py` criteria (`>= 99%` accuracy with `>= 99%` one-sided 95% binomial LB, `0` false activations in 30 min reading, `< 3.0 s` initial median) and the user explicitly requests activation.
