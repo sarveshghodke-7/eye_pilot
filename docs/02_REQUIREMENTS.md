@@ -3,87 +3,58 @@
 ## Functional requirements
 
 ### FR-01 — Camera and tracking
-- Open the built-in webcam with an adjustable camera index and resolution.
-- Detect a face and track facial landmarks continuously.
-- Extract eye landmarks, iris-related landmarks where available, blink blendshape scores, and head pose features.
-- Display tracking status and confidence in a diagnostic panel.
-- If the face is lost, freeze actions and mark the system as unavailable.
+- Open the built-in webcam (`CameraConfig`, default `1280×720` @ `30 fps`, configurable index/resolution) with graceful stale-frame and missing-camera error reporting.
+- Track facial landmarks, eye/iris landmarks, eye-blink blendshapes (`eyeBlinkLeft`, `eyeBlinkRight`), and 4×4 facial transformation matrices locally via MediaPipe `FaceLandmarker`.
+- Extract anonymized `v4` gaze features (`FEATURE_NAMES`, 12 floats) including rigid eye-corner iris ratios and unclamped 3D ray-plane projections (`project_gaze_to_screen_plane(..., clip_output=False)` so top-row upward rays do not saturate at `0.0`).
+- Display tracking status, confidence, and optional local-only landmark overlay in `DiagnosticsWindow`.
+- Fail closed (`gaze_valid=False`, frozen actions) whenever tracking confidence drops below `min_tracking_confidence` or face detection is lost.
 
-### FR-02 — Calibration and gaze mapping
-- Provide a multi-point calibration flow, initially 9 screen targets.
-- Collect feature samples only while the user confirms they are looking at a target.
-- Fit a baseline mapping from eye/head features to normalized screen coordinates.
-- Store calibration locally and allow recalibration/deletion.
-- Smooth coordinates with a configurable filter; avoid unbounded drift.
-- Display a calibration quality summary and reject obviously poor calibration.
-- Do not claim precise gaze estimation until validated against held-out points.
+### FR-02 — Calibration and trustworthy evaluation
+- Run 9-point calibration (`5%` margins) followed by a 5-point unseen interior test without target overlap (`CalibrationCollector`, `CalibrationWindow`).
+- Support pinning a single deterministic baseline model (`CalibrationConfig.fixed_model_name`, default `"avg_iris_poly2_ridge"`) or comparing CV candidates when `None`.
+- Save each calibration + unseen session to its own timestamped file under `calibration/traces/trace_<UTC>.json` (`recenter_enabled`, `recenter_offset`, zero raw images).
+- Ensure offline evaluation (`gaze/benchmark.py`) shares the exact `CalibrationConfig` defaults (`ridge_alpha = 1.5`, `head_confound_corr_threshold = 0.50`) and candidate filtering rules as live calibration, aggregating `mean`, `median`, `p95`, and `worst session` across all traces.
+- Support optional 1-point center re-centering (`Ctrl+Alt+C`), allow disabling it cleanly during baseline evaluations (`allow_recenter`), and log all re-center events/offsets.
 
-### FR-03 — Pointer
-- In preview mode, render a gaze cursor/marker in a transparent overlay or show predicted cursor coordinates.
-- Do not move the real OS pointer during Phase 1 by default.
-- Add a configuration flag for real pointer movement only after preview validation.
-- Support a pause/resume shortcut and emergency disable.
-- Avoid pointer movement when face/gaze confidence is low.
+### FR-03 — Cursor preview & multi-blink stabilization
+- Render a click-through gaze preview marker (`GazeCursorOverlay`) in `PREVIEW` mode without moving the real OS cursor (`move_os_cursor = False`).
+- Smooth coordinates via `CoordinateFilter` (sliding median + One Euro filter + fixation lock + single-frame spike guard).
+- Freeze pointer coordinates across multi-blinks (`blink_hold_s = 1.60 s`) and skip `post_blink_settle_frames` (`2`) distorted half-open eyelid recovery frames before resuming live updates.
+- Suppress pointer display on low confidence or prolonged face loss (`> face_loss_hold_s = 0.25 s`).
 
-### FR-04 — Target detection/highlighting
-- Identify likely targets under gaze using a layered strategy:
-  1. Windows UI Automation / accessibility tree when available.
-  2. Window geometry and known control bounds.
-  3. Optional OCR/image-based fallback with lower confidence.
-- Show a highlight around a candidate target without stealing focus.
-- Support taskbar and desktop shortcut exploration as a goal, but document unsupported or ambiguous targets.
-- Never launch a target from a low-confidence match.
-- Use dwell time before candidate selection; make it configurable.
-- For the first implementation, target detection may be a research spike and must expose confidence and limitations.
+### FR-04 — Desktop target detection & two-stage 3×2 tile selector
+- Layered single-point target resolution (`TargetResolver`: Windows UIA -> `42 px` magnetic UIA snap -> Win32 `WindowFromPoint` geometry -> disabled-by-default low-confidence OCR hook).
+- Exclude EyeControl's own `pid`, DWM-cloaked windows, disabled controls, unlabeled controls, tiny bounds (`< 10 px`), and oversized containers (`> 55%` of screen).
+- Provide a 2-step **3×2 region → large-tile selector** (`Ctrl+Alt+T`, `PREVIEW`-only):
+  1. Gaze highlights one of 6 large screen regions (`0.03` boundary hysteresis + blink latch); deliberate confirmation locks that region.
+  2. Enumerate actionable UIA controls intersecting that region (`WindowsUIABackend.enum_in_region` on background STA `TargetWorker`).
+  3. Display up to 6 large overlay tiles (`TileSelectorOverlay`, non-focus-stealing); automatically insert `Previous Page` / `Next Page` tiles when `> 6` controls exist so **zero targets are silently dropped**.
+  4. Provide easy cancel back to regions via `DOUBLE_BLINK`, `Esc`, tray/Diagnostics button, or the `Back` tile.
+- Provide a prompted random-target **Tile Trial Test** (`TileTrialManager`) logging `intended_target_*`, `selected_target_*`, `correct`, `cancelled`, `elapsed_s`, `page_turns`, and `region_cancels` (`tile_trial_result` in `logs/events.jsonl`).
 
-### FR-05 — Blink gesture engine
-- Detect blink onset/offset rather than counting closed-eye video frames.
-- Support configurable single-blink and double-blink patterns.
-- Require the eyes to return to an open state between blink events.
-- Add a cooldown and event de-duplication.
-- In Phase 1, blink events only create alert events.
-- Do not allow single blink and double blink recognizers to trigger contradictory actions for the same sequence. Define precedence and wait-window behavior explicitly.
+### FR-05 — Deliberate blink & pause-closure gesture engine
+- Use hysteresis onset/offset detection (`close_threshold = 0.55`, `open_threshold = 0.38`) in `BlinkDetector` rather than frame-counting.
+- In default `confirm_gesture_mode = "long_blink"`:
+  - Require `0.40–0.80 s` deliberate closure (`LONG_BLINK`) to confirm hovered targets, 3×2 regions, tiles/pages, and directional navigation.
+  - Ignore ordinary spontaneous blinks (`< 0.40 s`) for all confirmations.
+  - Maintain a silent deadband `(0.80 s, 1.50 s)` between confirmation and pause closure.
+  - Detect sustained eye closure `>= 1.50 s` (`PAUSE_CLOSURE`) to toggle `PREVIEW <-> PAUSED` without triggering a confirm event upon reopening.
+- Support `DOUBLE_BLINK` (measuring 2nd blink onset against 1st blink reopen within `0.72 s`) for easy tile cancel or preview-only `CLOSE_CANDIDATE`.
 
-### FR-06 — Scroll modes
-- `zone`: sustained gaze in top/bottom screen zones emits `SCROLL_UP_CANDIDATE` / `SCROLL_DOWN_CANDIDATE`; neutral/center gaze stops the candidate.
-- `movement`: a vertical gaze-coordinate change over a configurable threshold emits a discrete scroll candidate with cooldown.
-- Both modes must be selectable in settings.
-- Phase 1 alerts only; no actual scrolling.
-- Do not use nose/head movement as a permanent substitute for gaze movement.
+### FR-06 — Timed normal-reading monitor & release gates (Phase 4)
+- Provide configurable timed normal-reading sessions (`Reading 1m / 5m / 30m` via `ReadingSessionMonitor`), counting natural blinks and logging any accidental activations (`reading_false_activation`) and session summaries (`reading_session_summary`).
+- Evaluate quantitative readiness strictly in `PREVIEW` mode (`evaluate_gate_log`, `scripts/evaluate_gates.py`, and Diagnostics **Check Gates**):
+  - Confirmed selection accuracy `>= 99%` empirical AND `>= 99%` one-sided `95%` exact binomial lower bound (~300 error-free trials).
+  - At least one completed `>= 30 min` (`1800 s`) reading session with `0` false activations.
+  - Median initial-target (`page_turns == 0`) selection time `< 3.0 s`.
 
-### FR-07 — Directional navigation
-- Sustained gaze at left/right screen zones emits previous/next navigation candidates.
-- Use dwell, a neutral-zone reset, and cooldown to prevent repeated actions.
-- A deliberate confirmation gesture is required before any real navigation action in an enabled phase.
-- Phase 1 only displays alerts.
-
-### FR-08 — Close-window request
-- Double blink emits `CLOSE_CANDIDATE`.
-- Identify the active window and show its title in the alert when available.
-- Phase 1 must never send Alt+F4 or terminate a process.
-- Later execution must be separately enabled, require a second safety check, and use normal window-close semantics rather than force-killing a process.
-
-### FR-09 — Alerts and modes
-- Provide a visible, non-modal, non-focus-stealing overlay/toast.
-- Show predicted event name, confidence, and reason/target where available.
-- Provide clear modes: `CALIBRATION`, `PREVIEW`, `ENABLED`, `PAUSED`, `ERROR`.
-- Phase 1 starts in `PREVIEW`.
-- Provide a persistent camera-active indicator and obvious pause/stop control.
-- Add an event log with timestamps and confidence, but no saved video by default.
-
-### FR-10 — Windows integration
-- Run in the interactive user's session.
-- Add optional launch-at-sign-in support only after user opt-in.
-- Prefer a startup app or Task Scheduler logon task; do not implement as a Windows service.
-- Provide tray controls: Open settings, Pause/Resume, Preview/Enabled mode, Exit.
-- Do not require administrator rights for normal use.
+### FR-07 — Safety gate, logging, and Windows integration
+- Central `PreviewPolicy` guarantees `executed=False` for every alert while `allow_execution_phase` is `False`; tampered config files requesting `ENABLED` or OS action flags fail closed to `PREVIEW` inside `load_settings()` and `InteractionStateMachine`.
+- `logs/events.jsonl` and `calibration/traces/` must never contain raw frames or camera imagery.
+- Diagnostics (`DiagnosticsWindow`), tray menu (`EyeControlTray`), and non-activating overlays run cleanly in the signed-in user session with DPI awareness and zero administrator requirements.
 
 ## Non-functional requirements
-- Local processing by default; no webcam frames uploaded.
-- Stable behavior during normal laptop use.
-- Responsive alerts; measure latency instead of claiming a target without testing.
-- Graceful handling of camera missing/permission denied, model loading failure, display scaling, multiple monitors, sleep/resume, and face loss.
-- Configurable thresholds and cooldowns.
-- Unit tests for gesture state machines independent of camera.
-- Logs must not contain raw images or unnecessary sensitive data.
-- Dependencies and model licensing must be reviewed before distribution.
+- **Strict local processing:** MediaPipe and `mobilenetv2_gaze.onnx` execute locally on CPU (`onnxruntime` / MediaPipe Tasks).
+- **Truthful metrics only:** Accuracy claims and gate readiness must cite only observed calibration trace metrics or logged trial/reading counts.
+- **UI responsiveness:** Heavy CV, ONNX inference (`AppearanceWorker`), and COM STA UIA tree scans (`TargetWorker`) run on dedicated `QThread` workers outside the Qt main loop.
+- **Offline testability:** Gesture state machines, coordinate filtering, calibration regression, gate statistics, and non-activating overlays must pass automated headless `pytest` suites without requiring an active webcam.
