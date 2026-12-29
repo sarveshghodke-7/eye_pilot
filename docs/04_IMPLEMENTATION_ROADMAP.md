@@ -62,8 +62,8 @@ Acceptance:
 - Dwell and cooldown behavior is covered by unit tests.
 - All alerts include event name, target if relevant, and confidence.
 
-## Phase 5 — Opt-in action adapters (not part of initial preview release)
-Only after Phase 1–4 acceptance:
+## Phase 5 — Opt-in action adapters (LOCKED behind Phase 4 release gates)
+Only after Phase 1–4 preview verification passes all three pre-action release gates AND the user explicitly opts in:
 - Real pointer movement behind explicit setting.
 - Scroll actions behind explicit setting.
 - Click/open action behind explicit setting.
@@ -85,3 +85,18 @@ Acceptance:
 - Startup is per-user-session and does not require admin rights.
 - User can stop the app without navigating settings.
 - App behaves safely after sleep/resume and camera reconnect.
+
+---
+
+## Precision & Interaction Rebuild Phases (All Implemented in `PREVIEW` Mode)
+
+Following initial real-webcam measurements (`~90–132 px` unseen steady-head error), the interaction layer was rebuilt into 4 sequential `PREVIEW`-only phases before any OS execution is considered:
+
+1. **Phase 1 — Trustworthy evaluation (`Done`, pushed):**
+   - Timestamped session trace archiving (`calibration/traces/trace_<UTC>.json`), unified `benchmark.py` (`ridge_alpha = 1.5`, shared candidate & confounding filters), multi-session `mean/median/p95/worst` stats, fixed baseline `avg_iris_poly2_ridge`, unclamped `proj_gaze_y` (`FEATURE_SCHEMA_VERSION = 4`, fixing 58/58 top-row saturation in legacy `v3` data), and `allow_recenter` logging/toggle.
+2. **Phase 2 — 3×2 Region & Large-Tile Selector + Multi-Blink Stabilization (`Done`, pushed):**
+   - Gaze picks 1 of 6 screen regions (`3×2`), STA UIA traversal enumerates all actionable controls intersecting the region (`WindowsUIABackend.enum_in_region`), up to 6 large non-focus-stealing tiles are rendered with lossless `Previous`/`Next` paging and easy `DOUBLE_BLINK` / `Esc` / `Back` cancel, `TileTrialManager` logs prompted trials (`tile_trial_result`), and `CoordinateFilter` freezes across `1.60 s` multi-blinks while skipping `2` recovery frames.
+3. **Phase 3 — Deliberate gestures & Timed Reading Monitor (`Done`, pushed):**
+   - Confirmation defaults to deliberate `0.40–0.80 s` long blink (`LONG_BLINK`) while ordinary spontaneous blinks do nothing; `>= 1.50 s` sustained eye closure (`PAUSE_CLOSURE`) safely toggles `PAUSED <-> PREVIEW`; `ReadingSessionMonitor` tracks 1m / 5m / 30m reading baselines and logs accidental activations (`reading_false_activation`, `reading_session_summary`).
+4. **Phase 4 — Pre-Action Release Gate Evaluator (`Done`, pushed):**
+   - Exact one-sided 95% Clopper-Pearson binomial lower bound check (`core/gates.py`, `scripts/evaluate_gates.py`, Diagnostics **Check Gates** & live `Release Gates:` label) remaining strictly in `PREVIEW` mode until all gates pass on real webcam data and the user asks to unlock actions.
