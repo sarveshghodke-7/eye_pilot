@@ -1,103 +1,64 @@
 # 3. Architecture
 
-## Recommended initial stack
-- Python 3.11 in a virtual environment.
-- OpenCV for camera capture and frame preparation.
-- MediaPipe Face Landmarker for facial landmarks, blendshape scores, and facial transformation matrix.
-- NumPy and scikit-learn for feature processing and baseline regression models.
-- PySide6 for settings/calibration windows, tray icon, and overlay notifications.
-- Windows UI Automation integration (evaluate `pywinauto`/UIA support) for target bounds and accessible controls.
-- `pywin32` only where direct Windows APIs are required.
-- Pytest for tests.
-- Avoid making PyAutoGUI the core architecture; it can be used behind an execution adapter in later phases, but not in preview mode.
+## Technology stack (`pyproject.toml`, Python 3.10–3.12 `<3.13`)
+- **Vision & inference:** `opencv-python` (`CameraSource`), `mediapipe` Tasks `FaceLandmarker` (`RunningMode.VIDEO`, 478 landmarks + blendshapes + facial transform), `onnxruntime` CPU (`mobilenetv2_gaze.onnx`).
+- **Modeling & filtering:** `numpy` + `scikit-learn` (`StandardScaler` + `PolynomialFeatures` + `Ridge`), OpenCV planar homography (`cv2.findHomography`), custom One Euro + fixation lock + multi-blink freeze filter.
+- **Desktop UI & Windows UIA:** `PySide6` (Qt windows, `QSystemTrayIcon`, click-through translucent overlays) and `pywinauto` UIA / `ctypes` Win32 geometry.
+- **Validation & testing:** `pydantic` settings schema (`EyeControlSettings`) and `pytest<9.0.0`.
 
-Check current package compatibility and licensing before pinning versions. Keep versions pinned in the project lock/requirements files after a working environment is verified.
-
-## High-level components
+## High-level runtime pipeline
 ```text
-CameraSource
-    ↓ frames
-FaceTracker (MediaPipe)
-    ↓ landmarks / blendshapes / head pose
-FeatureExtractor
-    ↓ normalized eye/head feature vector
-CalibrationStore + GazeEstimator
-    ↓ normalized screen coordinate + confidence
-CoordinateFilter
-    ↓ filtered gaze coordinate
-TargetResolver (UIA → geometry → optional OCR fallback)
-    ↓ candidate target + bounds + confidence
-GestureRecognizer + InteractionStateMachine
-    ↓ typed IntentEvent
-PreviewPolicy / SafetyGate
-    ↓ AlertEvent in Phase 1
-OverlayNotifier + EventLogger
-
-Later only:
-SafetyGate → WindowsActionAdapter → OS interaction
+CameraSource (1280x720)
+    ├──> FaceTracker (MediaPipe VIDEO) ──> landmarks / blendshapes / 4x4 transform
+    └──> AppearanceWorker (async QThread, 448x448 crop -> mobilenetv2_gaze.onnx EMA)
+              │
+              ▼
+FeatureExtractor (FEATURE_SCHEMA_VERSION = 4, 12 floats + unclamped proj_gaze_y)
+              │
+              ▼
+GazeEstimator (fixed avg_iris_poly2_ridge or CV) ──> CoordinateFilter (One Euro + fixation lock + 1.60s blink hold)
+              │
+              ├── [if Tile Selector 3x2 active] ──> TileSelectorController ◄── STA TargetWorker (UIA region BFS)
+              │         └── 3x2 Region Lock ─► <= 6 Paged Large Tiles ─► Trial / Confirm / Cancel
+              │
+              └── [else] ──> STA TargetWorker (resolve_at_point + 42px UIA snap) ──> TargetDwellTracker
+              │
+              ▼
+InteractionStateMachine (BlinkDetector [0.40-0.80s long blink / 2nd-onset double] + pause_detector [>=1.50s] + GestureRecognizer)
+              │
+              ▼
+PreviewPolicy (central safety gate, allow_execution_phase=False -> executed=False)
+              │
+              ├──> AlertOverlay / TileSelectorOverlay / GazeCursorOverlay / DiagnosticsWindow
+              └──> EventLogger (logs/events.jsonl) ──> ReadingSessionMonitor & GateEvaluator (core/gates.py)
 ```
 
-## Module boundaries
-- `camera/source.py`: capture, timestamp frames, recover from camera errors.
-- `vision/face_tracker.py`: MediaPipe initialization/inference; no OS actions.
-- `vision/features.py`: stable feature vector extraction.
-- `gaze/calibration.py`: calibration workflow and data collection.
-- `gaze/estimator.py`: model fitting/inference and confidence/quality metrics.
-- `gaze/filtering.py`: smoothing, outlier rejection, face-loss behavior.
-- `targets/resolver.py`: map screen point to accessible UI target and bounds.
-- `gestures/blink_detector.py`: blink events, not actions.
-- `gestures/recognizer.py`: combine gaze dwell and blink events into intents.
-- `core/state_machine.py`: enforce modes, cooldowns, precedence, and safety rules.
-- `actions/preview.py`: convert intents into alerts only.
-- `actions/windows.py`: future execution adapter; disabled by default.
-- `ui/overlay.py`: transparent, non-modal, non-activating overlays.
-- `ui/tray.py`: pause/resume, modes, settings, exit.
-- `config/settings.py`: validated configuration with safe defaults.
-- `logging/event_log.py`: timestamped event records without video.
-- `tests/`: pure unit tests for recognizers, state transitions, safety gate, and target confidence.
+## Implemented module map (`src/eyecontrol/`)
+- `config/settings.py`: Validated Pydantic configs (`CameraConfig`, `BlinkConfig`, `GazeZoneConfig`, `CalibrationConfig`, `AppearanceGazeConfig`, `FilterConfig`, `TargetConfig`, `TileSelectorConfig`, `ReadingSessionConfig`, `GateConfig`, `ActionPolicyConfig`, `UIConfig`) + fail-closed `load_settings()`.
+- `camera/source.py`: OpenCV capture, mirrored horizontal option, camera missing/stale recovery.
+- `vision/face_tracker.py`: MediaPipe `FaceLandmarker` wrapper + model downloader.
+- `vision/appearance_gaze.py`: Async `AppearanceGazeModel` wrapper over binned Gaze360 `mobilenetv2_gaze.onnx` with velocity-adaptive EMA.
+- `vision/features.py`: `FeatureExtractor` extracting 12-float `FEATURE_SCHEMA_VERSION = 4` vectors (`left_iris_x/y`, `right_iris_x/y`, `avg_iris_x/y`, `app_gaze_yaw/pitch_rad`, `proj_gaze_x/y`, `head_yaw/pitch_rad`) plus teal iris reticle debug rendering.
+- `gaze/geometry.py`: Continuous 3D gaze-ray monitor-plane projection (`clip_output=False` avoids top-row `0.0` clamping).
+- `gaze/calibration.py`: 9-point calibration + 5-point unseen targets, MAD outlier filtering, `CalibrationStore`, and `CalibrationTraceStore` saving unique UTC-timestamped `v4` JSONs under `calibration/traces/`.
+- `gaze/estimator.py`: Shared candidate builders (`build_ridge_candidate_specs`, `build_homography_candidate_specs`), `detect_head_target_confounding`, fixed baseline / `LeaveOneGroupOut` CV fit, 1-point `recenter_from_samples`, and pure-JSON persistence.
+- `gaze/benchmark.py`: Multi-session evaluator (`evaluate_trace`, `evaluate_traces`) sharing `CalibrationConfig` (`ridge_alpha = 1.5`) and confounding filters with the live app (`scripts/evaluate_gaze.py`).
+- `gaze/filtering.py`: `CoordinateFilter` combining 3-frame median, One Euro smoothing, fixation lock, single-frame spike guard, and `hold_only` blink freeze (`blink_hold_s = 1.60 s`, `post_blink_settle_frames = 2`).
+- `targets/resolver.py`: Layered `TargetResolver` supporting single-point UIA, `42 px` magnetic snap, Win32 fallback, DWM-cloaked/self-PID filtering, and bounds-pruned `enum_in_region()` / `enumerate_region()`.
+- `targets/dwell.py`: Sustained dwell timer with blink latch (`blink_latch_s = 1.60 s`).
+- `targets/tile_selector.py`: `TileSelectorController`, lossless `build_target_pages()`, `layout_page_tiles()`, and `TileTrialManager`.
+- `targets/probe.py`: Windows UIA capability probe for Foreground window, Taskbar, and Desktop.
+- `gestures/blink_detector.py`: Hysteresis blink + deliberate `0.40–0.80 s` `LONG_BLINK` + `>= 1.50 s` `PAUSE_CLOSURE` + `DOUBLE_BLINK` onset-timed detector.
+- `gestures/recognizer.py`: Precedence-ordered recognizer ignoring ordinary blinks when `confirm_gesture_mode == "long_blink"`.
+- `core/events.py`, `core/state_machine.py`: Immutable dataclasses + dual-detector (`_blink_detector`, `_pause_detector`) state machine.
+- `core/reading_session.py`: `ReadingSessionMonitor` tracking timed normal-reading trials, natural blink count, and false activations.
+- `core/gates.py`, `gate_cli.py`: `evaluate_gate_log` with exact one-sided 95% Clopper-Pearson binomial lower bound (`binomial_lower_bound`), reading duration validation, and `scripts/evaluate_gates.py`.
+- `actions/preview.py`: Central `PreviewPolicy` safety gate keeping `executed=False`.
+- `logging/event_log.py`: Metadata-only JSONL writer (`log_alert`, `log_status`, `log_tile_trial`, `log_reading_false_activation`, `log_reading_session_summary`).
+- `ui/diagnostics.py`, `ui/overlay.py`, `ui/tile_overlay.py`, `ui/calibration.py`, `ui/tray.py`: Desktop UI, overlays, calibration wizard, and tray menu.
+- `app.py`, `diagnostics_cli.py`: `EyeControlAppController`, worker QThreads (`AppearanceWorker`, `VisionWorker`, `TargetWorker`), and CLI entry points.
 
-## Gaze estimation strategy
-1. Start with MediaPipe eye/iris and face landmarks plus head-pose features. Verify landmark indexing against current official model documentation rather than guessing.
-2. Normalize eye features relative to eye corners and face geometry to reduce sensitivity to distance.
-3. Calibrate with 9 points across the active display. Capture multiple samples per point and discard low-quality frames.
-4. Compare baseline models: polynomial regression and/or scikit-learn regression. Use a train/validation split by target point, not random adjacent frames.
-5. Apply a low-pass or One Euro-style filter and dead zone.
-6. Evaluate mean/median screen error, error by region, and target-selection success. A single webcam may not support reliable pixel-accurate gaze across all users; fall back to larger target regions and head-assisted control if needed, clearly labeled as such.
-
-## Existing desktop target resolution
-- Prefer Windows UI Automation for accessible elements and their bounding rectangles.
-- Taskbar and desktop integration may be inconsistent across Windows versions, apps, display scaling, and custom shells. Build a capability probe and diagnostics.
-- Use OCR or image matching only as a lower-confidence fallback, never as a silent authoritative source.
-- Avoid continuously drawing highlights that steal focus or intercept clicks. Use a click-through overlay where possible.
-- Do not create a separate launcher as a workaround for unsupported targets.
-
-## Event contract
-Use typed events, for example:
-```python
-IntentEvent(
-    name="OPEN_CANDIDATE",
-    confidence=0.86,
-    target_id="uia:...",
-    target_label="Visual Studio Code",
-    timestamp=...,
-    source="gaze_dwell",
-)
-```
-An intent event describes a hypothesis. It must not execute an action. The preview policy turns it into an alert. Only a separate safety gate may pass approved events to an action adapter.
-
-## State machine
-- `STARTING`: load config/model and initialize camera.
-- `CALIBRATION`: collect calibration data; no OS actions.
-- `PREVIEW`: infer intents and show alerts only.
-- `ENABLED`: future opt-in execution mode; disabled by default in initial releases.
-- `PAUSED`: no pointer/gesture commands emitted.
-- `ERROR`: camera/model failure; no commands emitted.
-- Transitions to `ENABLED` must require explicit user action and a warning/confirmation.
-- Any face-loss, low-confidence, calibration-invalid, or overlay failure must fail closed to preview/pause.
-
-## Alert overlay
-- Non-modal, topmost, translucent, non-focus-stealing.
-- Avoid blocking target under gaze.
-- Display action, target, confidence, and why the system inferred it.
-- Use a short visual lifetime for informational events; keep high-risk candidate alerts visible until dismissed or timeout.
-- Alerting should be rate-limited so continuous gaze doesn't spam notifications.
+## Event & safety contracts
+- All perception, targeting, and intent outputs cross module boundaries as frozen dataclasses (`TrackingSample`, `TargetCandidate`, `IntentEvent`, `AlertEvent`, `TileTrialOutcome`, `ReadingSessionSummary`, `GateEvaluationReport`).
+- Overlays apply `FramelessWindowHint | WindowStaysOnTopHint | Tool | WindowDoesNotAcceptFocus | WindowTransparentForInput` plus `WA_TranslucentBackground` and `WA_ShowWithoutActivating` so underlying applications never lose keyboard focus or mouse pass-through.
+- Modes (`STARTING`, `CALIBRATION`, `PREVIEW`, `PAUSED`, `ERROR`, future `ENABLED`): while `policy.allow_execution_phase` is `False`, `InteractionStateMachine.request_mode(AppMode.ENABLED)` and `load_settings()` always fail closed back to `PREVIEW`.
